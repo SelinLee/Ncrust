@@ -167,9 +167,12 @@ namespace Ncrust.Player
                 ElementCompositionPreview.SetIsTranslationEnabled(CoverImage, true);
                 ElementCompositionPreview.SetIsTranslationEnabled(Card, true);
                 ElementCompositionPreview.SetIsTranslationEnabled(MiniBar, true);
-                // 背景两层要由合成平移（苹果音乐式漂移）。
-                ElementCompositionPreview.SetIsTranslationEnabled(BackdropNear, true);
-                ElementCompositionPreview.SetIsTranslationEnabled(BackdropFar, true);
+                // 所有由合成平移的元素都要先开这个开关，否则 StartAnimation("Translation") 会抛
+                // 「The specified property was not found or cannot be animated」并把整个合成初始化打断（实测 2026-12-10）。
+                foreach (var element in new FrameworkElement[] { BackdropNear, BackdropFar, BackdropSwap, BackdropSheen, CoverSwap })
+                {
+                    ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+                }
                 _props.InsertScalar("Drift", 0f);
                 _coverVisual.CenterPoint = new Vector3(0f, 0f, 0f);
                 // 换歌过渡层平时是全透明的（初值给在合成层上，XAML 的 Opacity 保持 1，否则会被当成固定值）。

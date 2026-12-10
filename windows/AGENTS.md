@@ -569,6 +569,12 @@ Kanesumi.Xaml 的 M1 控件（见 `KANESUMI_XAML.md`）。
   会在运行期抛 `ArgumentException: The expression output does not match animating property type`
   （UI 线程未处理异常 → 整进程崩溃）。凡是 `StartAnimation(name, expression)` 都要确认返回类型；
   合成初始化最好包 try/catch 降级。
+- **对 `Translation` 做合成动画前必须先 `SetIsTranslationEnabled(element, true)`**：漏了会抛
+  `ArgumentException: The specified property was not found or cannot be animated. Context: Translation`
+  （2026-12-10 实测：新加的三层背景只绑了 Translation 表达式、没开开关，`StartExpressionsOnce`
+  第一个绑定就炸，整个合成初始化被 catch 打断 → `_compositor = null` 降级：没有形变、封面不铺开，
+  看起来就是「全屏拉不起来 / 界面卡住」）。凡是绑 `Translation` 的元素都要在 `OnLoaded` 里开一次，
+  新增图层时按同一个清单补。
 - **`UseDotNetNativeToolchain` 必须为 true**：否则产物依赖 `Microsoft.NET.CoreRuntime.2.x`
   框架包，而较新的 Windows 默认不装，部署会失败。
 - **C# 版本默认是 7.3**：不加 `<LangVersion>10.0</LangVersion>`，写 `is not` 会报 CS8370，
