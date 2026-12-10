@@ -85,9 +85,23 @@
             x:Name="FullscreenBackdrop"
             IsHitTestVisible="False"
             Visibility="Collapsed">
-            <!-- 远层的不透明度由 Drift 表达式驱动（0.30 → 0.75），XAML 里不给初值，否则会被当成固定值。 -->
+            <!-- 远层的不透明度由 Drift 表达式驱动，XAML 里不给初值，否则会被当成固定值。 -->
             <Image x:Name="BackdropFar" Stretch="UniformToFill" />
             <Image x:Name="BackdropNear" Stretch="UniformToFill" />
+            <!-- 换歌过渡：新封面先铺到这一层，从 0 淡入盖住旧的两层，落定后再换底并归零。
+                 不这么做的话，换歌瞬间背景会「啪」一下换色（负责人 2026-12-10 反馈）。
+                 透明初值由代码给（visual.Opacity = 0），XAML 里写 0 会被当成固定值。 -->
+            <Image x:Name="BackdropSwap" Stretch="UniformToFill" />
+            <!-- 缓慢扫过的柔光带：让「在呼吸」看得见 —— 纯色场光靠位移几乎看不出来。 -->
+            <Border x:Name="BackdropSheen" Opacity="0.16">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Offset="0" Color="#00FFFFFF" />
+                        <GradientStop Offset="0.45" Color="#2EFFFFFF" />
+                        <GradientStop Offset="1" Color="#00FFFFFF" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
             <Border Background="{ThemeResource KFullscreenScrimBrush}" />
         </Grid>
         <!--
@@ -630,6 +644,20 @@
         -->
         <Image
             x:Name="CoverImage"
+            Width="72"
+            Height="72"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Bottom"
+            IsHitTestVisible="False"
+            Stretch="UniformToFill" />
+
+        <!--
+          换歌过渡用的封面副本：与唯一封面共用同一组形变表达式（缩放 / 平移完全一致），
+          换歌时新封面在这里淡入、落定后再写回唯一封面并归零 —— 于是「切歌」是交叉淡入，不是瞬变。
+          它不是第二张常驻封面（唯一封面的不变量仍然成立）：平时完全不透明度是 0，只有换歌那一瞬间可见。
+        -->
+        <Image
+            x:Name="CoverSwap"
             Width="72"
             Height="72"
             HorizontalAlignment="Left"

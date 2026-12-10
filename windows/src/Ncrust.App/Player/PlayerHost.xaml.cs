@@ -32,6 +32,10 @@ namespace Ncrust.Player
 
         /// <summary>退出全屏后等淡出动画走完再隐藏底层（与 Fullscreen 标量的 260ms 收起时长对齐）。</summary>
         private const int BackdropHideDelayMs = 360;
+
+        /// <summary>换歌时背景 / 封面的交叉淡入时长（封面略短，先落定）。</summary>
+        private static readonly TimeSpan BackdropSwapDuration = TimeSpan.FromMilliseconds(700);
+        private static readonly TimeSpan CoverSwapDuration = TimeSpan.FromMilliseconds(320);
         private const string VolumeKey = "volume";
         private const int LyricsTab = 0;
         private const int QueueTab = 1;
@@ -168,6 +172,9 @@ namespace Ncrust.Player
                 ElementCompositionPreview.SetIsTranslationEnabled(BackdropFar, true);
                 _props.InsertScalar("Drift", 0f);
                 _coverVisual.CenterPoint = new Vector3(0f, 0f, 0f);
+                // 换歌过渡层平时是全透明的（初值给在合成层上，XAML 的 Opacity 保持 1，否则会被当成固定值）。
+                ElementCompositionPreview.GetElementVisual(BackdropSwap).Opacity = 0f;
+                ElementCompositionPreview.GetElementVisual(CoverSwap).Opacity = 0f;
 
                 // 迷你栏在卡片上滑的前 40% 里淡出（Android 迷你栏在卡片顶部淡出）；全屏时卡片内容淡出、全屏操作层淡入。
                 Bind(MiniBar, "Opacity", "Clamp(1 - props.Progress * 2.5, 0, 1)");
@@ -457,6 +464,9 @@ namespace Ncrust.Player
             {
                 CoverImage.Width = baseSize;
                 CoverImage.Height = baseSize;
+                // 过渡副本与唯一封面同尺寸、同形变，交叉淡入时位置不会错开。
+                CoverSwap.Width = baseSize;
+                CoverSwap.Height = baseSize;
             }
 
             var baseTop = height - baseSize;
@@ -471,8 +481,10 @@ namespace Ncrust.Player
             _props.InsertScalar("Width", width);
             _props.InsertScalar("Height", height);
             var center = new Vector3(width / 2f, height / 2f, 0f);
-            ElementCompositionPreview.GetElementVisual(BackdropNear).CenterPoint = center;
-            ElementCompositionPreview.GetElementVisual(BackdropFar).CenterPoint = center;
+            foreach (var element in new FrameworkElement[] { BackdropNear, BackdropFar, BackdropSwap, BackdropSheen })
+            {
+                ElementCompositionPreview.GetElementVisual(element).CenterPoint = center;
+            }
 
             StartExpressionsOnce();
         }
@@ -507,28 +519,52 @@ namespace Ncrust.Player
                 "Vector3(props.CardX * props.Progress, " +
                 "props.MiniY + (props.CardY - props.MiniY) * props.Progress, 0)");
 
+            // 换歌过渡副本与唯一封面共用同一组表达式：淡入期间它必须停在同一个位置、同一个缩放上。
+            Bind(CoverSwap, "Scale", "Vector3(" + scale + ", " + scale + ", 1)");
+            Bind(
+                CoverSwap,
+                "Translation",
+                "Vector3(props.CardX * props.Progress, " +
+                "props.MiniY + (props.CardY - props.MiniY) * props.Progress, 0)");
+
             // 全屏背景的缓慢漂移（Apple Music 那种「颜色在慢慢流」）：两层同一张抽象图，
-            // 近层放大 1.04 → 1.26、往左上飘；远层 1.55 → 1.90、反向飘。两层的**不透明度也在动**
-            // （远层 0.30 → 0.75）—— 只剩色块的底，光靠位移看不出在动，得让颜色本身跟着变。
-            // 位移按窗口尺寸取百分比，换窗口大小不需要重建表达式 —— 与封面一样只启动一次。
-            const string nearScale = "(1.04 + 0.22 * props.Drift)";
+            // 近层放大并往左上飘，远层反向飘；两层的**不透明度也在动**，让颜色本身跟着变。
+            // 幅度按「看得见」定：纯色块光靠几像素位移是看不出来的（负责人 2026-12-10 反馈「没看出在呼吸」），
+            // 所以位移给到窗口的 6%，再叠一层缓慢扫过的柔光带。
+            const string nearScale = "(1.10 + 0.38 * props.Drift)";
             Bind(BackdropNear, "Scale", "Vector3(" + nearScale + ", " + nearScale + ", 1)");
             Bind(
                 BackdropNear,
                 "Translation",
-                "Vector3(props.Width * -0.035 * props.Drift, props.Height * 0.025 * props.Drift, 0)");
+                "Vector3(props.Width * -0.060 * props.Drift, props.Height * 0.040 * props.Drift, 0)");
 
-            const string farScale = "(1.55 + 0.35 * (1 - props.Drift))";
+            const string farScale = "(1.90 + 0.60 * (1 - props.Drift))";
             Bind(BackdropFar, "Scale", "Vector3(" + farScale + ", " + farScale + ", 1)");
             Bind(
                 BackdropFar,
                 "Translation",
-                "Vector3(props.Width * 0.028 * (1 - props.Drift), props.Height * -0.020 * (1 - props.Drift), 0)");
-            Bind(BackdropFar, "Opacity", "0.35 + 0.45 * props.Drift");
+                "Vector3(props.Width * 0.050 * (1 - props.Drift), props.Height * -0.035 * (1 - props.Drift), 0)");
+            Bind(BackdropFar, "Opacity", "0.20 + 0.65 * props.Drift");
+
+            // 换歌过渡层：与近层同一条漂移曲线，淡入结束后直接换底，位置不会跳。
+            Bind(BackdropSwap, "Scale", "Vector3(" + nearScale + ", " + nearScale + ", 1)");
+            Bind(
+                BackdropSwap,
+                "Translation",
+                "Vector3(props.Width * -0.060 * props.Drift, props.Height * 0.040 * props.Drift, 0)");
+
+            // 柔光带：比窗口更宽，横向缓慢扫过，明暗有一点点起伏（呼吸感主要靠它）。
+            const string sheenScale = "(1.60 + 0.35 * (1 - props.Drift))";
+            Bind(BackdropSheen, "Scale", "Vector3(" + sheenScale + ", " + sheenScale + ", 1)");
+            Bind(
+                BackdropSheen,
+                "Translation",
+                "Vector3(props.Width * 0.14 * (props.Drift - 0.5), props.Height * 0.08 * (props.Drift - 0.5), 0)");
+            Bind(BackdropSheen, "Opacity", "0.10 + 0.14 * props.Drift");
         }
 
         /// <summary>
-        /// Drift 0→1→0 的循环，46 秒一轮。用 16 段折线逼近正弦（每段约 2.9 秒，
+        /// Drift 0→1→0 的循环，18 秒一轮。用 16 段折线逼近正弦（每段约 1.1 秒，
         /// 折线相对正弦的斜率误差约 1%），比给关键帧加缓动更像「呼吸」—— 缓动会在折返点留下速度突变。
         /// 不用表达式的 sin()：那要赌表达式函数集的可用性，而这里多几个关键帧就够了。
         /// </summary>
@@ -549,7 +585,7 @@ namespace Ncrust.Player
                 drift.InsertKeyFrame(t, value);
             }
 
-            drift.Duration = TimeSpan.FromSeconds(26);
+            drift.Duration = TimeSpan.FromSeconds(18);
             drift.IterationBehavior = AnimationIterationBehavior.Forever;
             _props.StartAnimation("Drift", drift);
         }
@@ -610,12 +646,45 @@ namespace Ncrust.Player
             // 新封面解码完成后再替换，换歌期间旧封面保留（对应 COVER_HOLD_MS 的观感）。
             // 必须挂到树里的预加载器上才会开始下载；只 new 出来等 ImageOpened 永远等不到。
             var bitmap = new BitmapImage(uri);
-            bitmap.ImageOpened += (_, __) =>
+            bitmap.ImageOpened += async (_, __) =>
             {
                 // 连续换歌时只采用最后一次请求的封面。
-                if (ReferenceEquals(CoverPreloader.Source, bitmap))
+                if (!ReferenceEquals(CoverPreloader.Source, bitmap))
                 {
+                    return;
+                }
+
+                try
+                {
+                    if (CoverImage.Source == null || _compositor == null)
+                    {
+                        CoverImage.Source = bitmap;
+                        return;
+                    }
+
+                    // 换歌过渡：新封面在副本上淡入，落定后写回唯一封面、把副本归零 ——
+                    // 于是切歌是交叉淡入，不是「啪」一下（负责人 2026-12-10 反馈）。
+                    CoverSwap.Source = bitmap;
+                    var visual = ElementCompositionPreview.GetElementVisual(CoverSwap);
+                    visual.Opacity = 0f;
+                    var fade = _compositor.CreateScalarKeyFrameAnimation();
+                    fade.InsertKeyFrame(1f, 1f, KanesumiEasing.Standard(_compositor));
+                    fade.Duration = CoverSwapDuration;
+                    visual.StartAnimation("Opacity", fade);
+
+                    await System.Threading.Tasks.Task.Delay(CoverSwapDuration);
+                    if (!ReferenceEquals(CoverPreloader.Source, bitmap))
+                    {
+                        return; // 期间又换歌了，交给后一次处理。
+                    }
+
                     CoverImage.Source = bitmap;
+                    visual.StopAnimation("Opacity");
+                    visual.Opacity = 0f;
+                }
+                catch (Exception ex)
+                {
+                    App.WriteCrashLog(ex);
                 }
             };
             CoverPreloader.Source = bitmap;
@@ -640,9 +709,34 @@ namespace Ncrust.Player
                     return;
                 }
 
-                // 远近两层共用同一张抽象图（两层只是缩放与漂移不同）。
+                if (BackdropNear.Source == null || _compositor == null)
+                {
+                    // 第一首（或合成不可用）：直接换底，没有旧图可以淡出。
+                    BackdropNear.Source = bitmap;
+                    BackdropFar.Source = bitmap;
+                    return;
+                }
+
+                // 换歌过渡：新图先铺到过渡层，从 0 淡入盖住旧的两层，落定后再换底、把过渡层归零。
+                // 用合成动画而不是 XAML Storyboard：与背景漂移一样在合成线程执行，不占 UI 线程。
+                BackdropSwap.Source = bitmap;
+                var visual = ElementCompositionPreview.GetElementVisual(BackdropSwap);
+                visual.Opacity = 0f;
+                var fade = _compositor.CreateScalarKeyFrameAnimation();
+                fade.InsertKeyFrame(1f, 1f, KanesumiEasing.Standard(_compositor));
+                fade.Duration = BackdropSwapDuration;
+                visual.StartAnimation("Opacity", fade);
+
+                await System.Threading.Tasks.Task.Delay(BackdropSwapDuration);
+                if (version != _backdropVersion)
+                {
+                    return;
+                }
+
                 BackdropNear.Source = bitmap;
                 BackdropFar.Source = bitmap;
+                visual.StopAnimation("Opacity");
+                visual.Opacity = 0f;
             }
             catch (Exception ex)
             {
