@@ -65,12 +65,41 @@
         </VisualStateManager.VisualStateGroups>
 
         <!--
-          ── 展开卡片：铺满布局，收起时由合成平移到只剩顶边 72（被迷你栏盖住） ──
+          真全屏的底（负责人 2026-12-10 的「亚克力底」+「Apple Music 那种慢慢动」）。
+          原料是**封面本体**，不是封面的采样色：把封面解码到 96² 再在代码里糊三次
+          （CoverBlur），得到一张没有可辨认结构的色场，铺满窗口后缓慢漂移。采样色只有一个颜色，
+          糊出来是一块纯色，读不出氛围（Apple Music 的底也是封面本身，不是主色块）。
+
+          为什么不是「小尺寸解码再放大」：那只是把像素放大成几十个点宽的方块，看到的是像素化
+          而不是模糊（实测 64px 铺 1080 高，满屏方块，负责人一眼看出来）。
+          为什么不用 XAML 的 AcrylicBrush：`BackgroundSource="Backdrop"` 在本机实测退化成不透明
+          回退色（卡片背景纯黑，见 windows/AGENTS.md「已知的坑」），拿它当全屏底只会得到一块纯黑。
+
+          远近两层是同一张抽象图：远层更放大、更淡，与近层反向漂移。两层错开的缓慢呼吸，
+          比单层位移更像「颜色在流动」。漂移量由 Drift 标量驱动（见 PlayerHost.xaml.cs）。
+
+          图层顺序：**卡片之下**（全屏时卡片背景透明，露出这一层）、唯一封面之下。
+          透明度由 Fullscreen 驱动；XAML 里先 Collapsed，合成接管之前露出来会闪一块底色。
+        -->
+        <Grid
+            x:Name="FullscreenBackdrop"
+            IsHitTestVisible="False"
+            Visibility="Collapsed">
+            <!-- 远层的不透明度由 Drift 表达式驱动（0.30 → 0.75），XAML 里不给初值，否则会被当成固定值。 -->
+            <Image x:Name="BackdropFar" Stretch="UniformToFill" />
+            <Image x:Name="BackdropNear" Stretch="UniformToFill" />
+            <Border Background="{ThemeResource KFullscreenScrimBrush}" />
+        </Grid>
+        <!--
+          展开卡片：铺满布局，收起时由合成平移到只剩顶边 72（被迷你栏盖住）
 
           构图（参考 Apple Music / Groove 的「正在播放」）：左右两栏作为一个整体在卡片里居中。
           左栏以封面宽度为一条竖轴：封面、标题 / 歌手 / 专辑、进度条（时间在两端下方）、
           传输行（模式与收藏在两端，上一首 / 播放 / 下一首居中）、音量，全部与封面左右对齐。
           右栏歌词 / 队列与左栏等高、上沿与封面上沿对齐。尺寸在代码里按窗口计算（ApplyCardLayout）。
+
+          真全屏（F11）就是**这一套构图按屏幕放大**：卡片背景换成透明，露出下面那层氛围底，
+          尺寸与字号在 ApplyCardLayout 里按窗口重算（不是另起一套布局）。
         -->
         <Grid
             x:Name="Card"
@@ -580,6 +609,7 @@
             </StackPanel>
         </Grid>
 
+
         <!--
           封面预加载器：BitmapImage 只有挂在可视树里的 Image 上才会开始下载解码。新封面先挂到这里，
           ImageOpened 后再换到唯一封面上 —— 换歌期间旧封面保留，不露空。
@@ -607,14 +637,18 @@
             IsHitTestVisible="False"
             Stretch="UniformToFill" />
 
-        <!-- 真全屏的操作层：双击任意处或右上角按钮退出；只在全屏时接收点击。 -->
+        <!--
+          真全屏（fullscreen = 1）只剩一个退出按钮：构图就是**卡片那套放大**（见上面 Card 的说明），
+          不再另起一套布局。底是独立的一层氛围底（FullscreenBackdrop），卡片背景在全屏时置空。
+          只由 F11 进入；Esc / F11 / 右上角按钮退出。
+        -->
         <Grid
             x:Name="FullscreenLayer"
-            Background="Transparent"
-            DoubleTapped="FullscreenDoubleTapped"
+            Background="{x:Null}"
             IsHitTestVisible="False">
             <AppBarButton
-                Margin="0,8,8,0"
+                x:Name="FullscreenExitButton"
+                Margin="0,16,16,0"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Top"
                 Click="FullscreenClick"

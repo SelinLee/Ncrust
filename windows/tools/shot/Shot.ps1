@@ -1,4 +1,4 @@
-<#
+﻿<#
   Capture the Ncrust window at a fixed size, optionally clicking inside it first.
 
   Why a fixed size: a restored UWP window can be tiny (514x359 was seen) and a
@@ -7,6 +7,11 @@
 
   Why exact title + class match: terminal windows often carry "Ncrust" in their
   title. Only the ApplicationFrameWindow titled exactly "Ncrust" is ours.
+
+  Why the child-process fallback: in system fullscreen (F11) the frame window's
+  title goes empty, so a title match finds nothing and a stale frame left behind
+  by ApplicationFrameHost looks just as titleless. The real one is the frame that
+  hosts a child window owned by the Ncrust process.
 
   Usage:
     powershell -File Shot.ps1 -Out shot.png                       # 1280x800
@@ -46,33 +51,81 @@ public class NcrustWin {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   public static IntPtr Find() {
-    IntPtr found = IntPtr.Zero;
+    IntPtr titled = IntPtr.Zero;
+    IntPtr hosting = IntPtr.Zero;
+    IntPtr owned = IntPtr.Zero;
+    uint appPid = AppPid();
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
       var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
       var c = new StringBuilder(256); GetClassNameW(h, c, 256);
-      if (t.ToString() == "Ncrust" && c.ToString() == "ApplicationFrameWindow") { found = h; return false; }
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (appPid != 0 && pid == appPid && owned == IntPtr.Zero) owned = h;   // 全屏时是应用自己的顶层窗口
+      if (c.ToString() != "ApplicationFrameWindow") return true;
+      if (t.ToString() == "Ncrust") { titled = h; return false; }
+      if (hosting == IntPtr.Zero && HostsApp(h)) hosting = h;
       return true;
     }, IntPtr.Zero);
-    return found;
+    return titled != IntPtr.Zero ? titled : owned != IntPtr.Zero ? owned : hosting;
+  }
+
+  static uint AppPid() {
+    try {
+      var all = System.Diagnostics.Process.GetProcessesByName("Ncrust");
+      return all.Length > 0 ? (uint)all[0].Id : 0u;
+    } catch { return 0u; }
+  }
+
+  // 全屏时标题为空、连窗口类都可能变：认「框里有 Ncrust 进程的子窗口」这一个，
+  // ApplicationFrameHost 留下的空壳窗口没有活的子窗口，不会被误认。
+  static bool HostsApp(IntPtr frame) {
+    uint appPid = AppPid();
+    if (appPid == 0) return false;
+    bool hit = false;
+    EnumChildWindows(frame, (child, l) => {
+      uint pid;
+      GetWindowThreadProcessId(child, out pid);
+      if (pid == appPid) { hit = true; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return hit;
   }
 }
 "@
 
 [NcrustWin]::SetProcessDPIAware() | Out-Null
 $h = [NcrustWin]::Find()
-if ($h -eq [IntPtr]::Zero) { Write-Error "Ncrust window not found"; exit 1 }
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 
-$TOPMOST = [IntPtr](-1); $NOTOPMOST = [IntPtr](-2)
-[NcrustWin]::ShowWindow($h, 9) | Out-Null   # SW_RESTORE
-[NcrustWin]::SetWindowPos($h, $TOPMOST, 0, 0, $Width, $Height, 0x0040) | Out-Null
-[NcrustWin]::SetForegroundWindow($h) | Out-Null
-Start-Sleep -Milliseconds 600
+# 系统全屏（F11）时再动窗口就会把应用从全屏里拽出来：整屏截，不 ShowWindow / 不 SetWindowPos。
+$whole = $false
+if ($h -eq [IntPtr]::Zero) {
+  if (-not (Get-Process -Name Ncrust -ErrorAction SilentlyContinue)) { Write-Error "Ncrust window not found"; exit 1 }
+  $whole = $true
+} else {
+  $r = New-Object NcrustWin+RECT
+  [NcrustWin]::GetWindowRect($h, [ref]$r) | Out-Null
+  $whole = (($r.R - $r.L) -ge ($screen.Width - 8)) -and (($r.B - $r.T) -ge ($screen.Height - 8))
+  [NcrustWin]::SetForegroundWindow($h) | Out-Null
+  if (-not $whole) {
+    $TOPMOST = [IntPtr](-1); $NOTOPMOST = [IntPtr](-2)
+    [NcrustWin]::ShowWindow($h, 9) | Out-Null   # SW_RESTORE
+    [NcrustWin]::SetWindowPos($h, $TOPMOST, 0, 0, $Width, $Height, 0x0040) | Out-Null
+  }
+  Start-Sleep -Milliseconds 600
+}
 
 $r = New-Object NcrustWin+RECT
-[NcrustWin]::GetWindowRect($h, [ref]$r) | Out-Null
+if ($whole) {
+  $r.L = 0; $r.T = 0; $r.R = $screen.Width; $r.B = $screen.Height
+} else {
+  [NcrustWin]::GetWindowRect($h, [ref]$r) | Out-Null
+}
 
 foreach ($c in $Click) {
   $xy = $c.Split(',')
@@ -86,12 +139,14 @@ foreach ($c in $Click) {
 if ($Keys -ne "") { [System.Windows.Forms.SendKeys]::SendWait($Keys); }
 
 Start-Sleep -Milliseconds $SettleMs
-[NcrustWin]::GetWindowRect($h, [ref]$r) | Out-Null
+if (-not $whole) { [NcrustWin]::GetWindowRect($h, [ref]$r) | Out-Null }
 $w = $r.R - $r.L; $hh = $r.B - $r.T
 $bmp = New-Object System.Drawing.Bitmap $w, $hh
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size $w, $hh))
 $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()
-[NcrustWin]::SetWindowPos($h, $NOTOPMOST, 0, 0, 0, 0, 0x0003) | Out-Null
-"saved $Out (${w}x${hh})"
+if (-not $whole -and $h -ne [IntPtr]::Zero) {
+  [NcrustWin]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x0003) | Out-Null
+}
+"saved $Out (${w}x${hh})$(if ($whole) { ' fullscreen' } else { '' })"

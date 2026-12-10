@@ -58,6 +58,7 @@
     <Compile Include="Playback\PlaybackEngine.cs" />
     <Compile Include="Playback\PlaybackHost.cs" />
     <Compile Include="Playback\SleepTimer.cs" />
+    <Compile Include="Player\CoverBlur.cs" />
     <Compile Include="Player\LyricsController.cs" />
     <Compile Include="Player\QueuePresenter.cs" />
     <Compile Include="Player\PlayerHost.xaml.cs">

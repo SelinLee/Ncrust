@@ -16,6 +16,40 @@
     -->
     <Application.Resources>
         <ResourceDictionary>
+            <!--
+              全屏播放的压色（压在被模糊的封面上，见 PlayerHost.FullscreenBackdrop）。
+              它不是亚克力本身，只是亚克力的「染色 + 明度」那道工序：上浅下深，
+              让封面模糊层退成背景，前景的封面与退出按钮才有对比。
+              深色主题 0.70 → 0.90 黑；浅色主题用 token 的暖白（#F6F2E9）同透明度；
+              高对比用不透明黑 —— 模糊层只是装饰，不该影响可读性。
+            -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <LinearGradientBrush x:Key="KFullscreenScrimBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Offset="0" Color="#59000000" />
+                        <GradientStop Offset="0.55" Color="#8C000000" />
+                        <GradientStop Offset="1" Color="#C4000000" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <LinearGradientBrush x:Key="KFullscreenScrimBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Offset="0" Color="#59000000" />
+                        <GradientStop Offset="0.55" Color="#8C000000" />
+                        <GradientStop Offset="1" Color="#C4000000" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <LinearGradientBrush x:Key="KFullscreenScrimBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Offset="0" Color="#59F6F2E9" />
+                        <GradientStop Offset="0.55" Color="#8CF6F2E9" />
+                        <GradientStop Offset="1" Color="#C4F6F2E9" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="KFullscreenScrimBrush" Color="#FF000000" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" ControlsResourcesVersion="Version1" />
                 <ResourceDictionary Source="ms-appx:///Kanesumi.Xaml/Themes/Kanesumi.xaml" />

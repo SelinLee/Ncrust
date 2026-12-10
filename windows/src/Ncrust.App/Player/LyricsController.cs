@@ -19,6 +19,8 @@ namespace Ncrust.Player
     ///   但不逐帧轮询：只在「下一行时间戳」那一刻唤醒一次（最长 1s，seek 后最多 1s 重新对齐）。
     ///   暂停或面板不可见时停掉定时器。
     /// - 点击某行：本地立即定位，同时让引擎 seek。
+    ///
+    /// 只有一块面板：卡片右栏的那块。真全屏是卡片放大，歌词跟着一起放大，不另开一块。
     /// </summary>
     internal sealed class LyricsController
     {

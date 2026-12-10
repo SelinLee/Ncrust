@@ -14,6 +14,7 @@ using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Controls.Primitives;
 using Windows.UI.Xaml.Hosting;
 using Windows.UI.Xaml.Input;
+using Windows.UI.Xaml.Media;
 using Windows.UI.Xaml.Media.Imaging;
 
 namespace Ncrust.Player
@@ -28,6 +29,9 @@ namespace Ncrust.Player
         private const float MiniCover = 72f;
         private const float BarHeight = 72f;
         private const float NarrowCover = 64f;
+
+        /// <summary>退出全屏后等淡出动画走完再隐藏底层（与 Fullscreen 标量的 260ms 收起时长对齐）。</summary>
+        private const int BackdropHideDelayMs = 360;
         private const string VolumeKey = "volume";
         private const int LyricsTab = 0;
         private const int QueueTab = 1;
@@ -45,10 +49,20 @@ namespace Ncrust.Player
         private bool _initialized;
         private bool _fullscreen;
         private bool _expanded;
+        private bool _driftStarted;
         private Rect _coverSlotRect;
         private bool _layoutMeasured;
         private bool _expressionsStarted;
+        private int _backdropVersion;
         private DateTimeOffset _animatingUntil;
+
+        // 卡片的设计字号（窗口态）。全屏按比例放大、退出时还原，不在两处写死同一组数字。
+        private double _titleSize;
+        private double _artistSize;
+        private double _albumSize;
+        private double _positionSize;
+        private double _durationSize;
+        private Brush _cardSurface;
 
         private LyricsController _lyrics;
         private QueuePresenter _queue;
@@ -63,6 +77,13 @@ namespace Ncrust.Player
             // 歌词：微软雅黑粗体、大字号（负责人要求）。
             Lyrics.LineFontFamily = new Windows.UI.Xaml.Media.FontFamily("Microsoft YaHei UI");
             Lyrics.LineFontWeight = Windows.UI.Text.FontWeights.Bold;
+
+            // 记下设计字号与卡片表面笔刷（全屏放大时按比例算，退出时原样还回去）。
+            _titleSize = CardTitle.FontSize;
+            _artistSize = CardArtist.FontSize;
+            _albumSize = CardAlbum.FontSize;
+            _positionSize = CardPositionText.FontSize;
+            _durationSize = CardDurationText.FontSize;
             Loaded += OnLoaded;
             Root.SizeChanged += (_, __) => Guarded(() =>
             {
@@ -142,15 +163,21 @@ namespace Ncrust.Player
                 ElementCompositionPreview.SetIsTranslationEnabled(CoverImage, true);
                 ElementCompositionPreview.SetIsTranslationEnabled(Card, true);
                 ElementCompositionPreview.SetIsTranslationEnabled(MiniBar, true);
+                // 背景两层要由合成平移（苹果音乐式漂移）。
+                ElementCompositionPreview.SetIsTranslationEnabled(BackdropNear, true);
+                ElementCompositionPreview.SetIsTranslationEnabled(BackdropFar, true);
+                _props.InsertScalar("Drift", 0f);
                 _coverVisual.CenterPoint = new Vector3(0f, 0f, 0f);
 
                 // 迷你栏在卡片上滑的前 40% 里淡出（Android 迷你栏在卡片顶部淡出）；全屏时卡片内容淡出、全屏操作层淡入。
                 Bind(MiniBar, "Opacity", "Clamp(1 - props.Progress * 2.5, 0, 1)");
-                Bind(CardContent, "Opacity", "1 - props.Fullscreen");
                 Bind(FullscreenLayer, "Opacity", "props.Fullscreen");
+                // 全屏底跟着同一个标量淡入淡出：进全屏时从卡片底色里浮出来，退全屏时沉回去。
+                Bind(FullscreenBackdrop, "Opacity", "props.Fullscreen");
 
                 ApplyCardLayout();
                 RebuildExpressions();
+                StartBackdropDrift();
             }
             catch (Exception ex)
             {
@@ -243,6 +270,16 @@ namespace Ncrust.Player
                 return;
             }
 
+            // 真全屏就是这一套构图按屏幕放大：尺寸与字号重算，布局结构不变（不是另起一套）。
+            if (_fullscreen)
+            {
+                ApplyFullscreenScale(width, height);
+                return;
+            }
+
+            ResetFullscreenTypography();
+            Stage.Margin = new Thickness(0, 48, 0, 32);
+
             if (IsNarrow)
             {
                 SetSize(CoverSlot, NarrowCover);
@@ -279,6 +316,52 @@ namespace Ncrust.Player
             ControlsPanel.Width = cover;
             InfoText.Width = cover;
             Lyrics.SetTypography(34, 46, 18, 26);
+        }
+
+        /// <summary>
+        /// 真全屏：同一套卡片构图等比例放大 —— 封面、两栏宽度、栏间距、标题 / 时间 / 歌词字号都按封面尺寸放大，
+        /// 传输行、进度条、音量、右栏歌词与队列一个都不少（同一个 XAML，不是另一套布局）。
+        /// 背景是独立的一层（FullscreenBackdrop），卡片背景在全屏时置空，露出那层氛围底。
+        /// </summary>
+        private void ApplyFullscreenScale(double width, double height)
+        {
+            // 封面：受屏幕宽与短边约束；1920x1080 上约 640。
+            var cover = Math.Max(280, Math.Floor(Math.Min(width * 0.34, Math.Min(height * 0.62, 720))));
+            var gap = Math.Floor(cover * 0.16);
+            var right = Math.Floor(Math.Min(width * 0.34, cover * 1.05));
+
+            SetSize(CoverSlot, cover);
+            LeftColumn.Width = new GridLength(cover);
+            RightColumn.Width = new GridLength(right);
+            Stage.Width = cover + gap + right;
+            Stage.ColumnSpacing = gap;
+            // 歌词 Pivot 的宽度钉死：不给显式宽度时，Pivot 的内容会按「不换行的最长一行」撑开，
+            // 大字歌词直接冲出右栏、被窗口边缘切掉（实测放大后必现）。
+            SideTabs.Width = right + 12;
+            ControlsPanel.Width = cover;
+            InfoText.Width = cover;
+            Stage.Margin = new Thickness(0, Math.Floor(height * 0.08), 0, Math.Floor(height * 0.05));
+
+            // 字号跟着封面走（卡片的设计封面是 320：320 → 1 倍，640 → 2 倍）。
+            var k = cover / 320.0;
+            CardTitle.FontSize = _titleSize * k;
+            CardArtist.FontSize = _artistSize * k;
+            CardAlbum.FontSize = _albumSize * k;
+            CardPositionText.FontSize = _positionSize * k;
+            CardDurationText.FontSize = _durationSize * k;
+            Lyrics.SetTypography(34 * k, 46 * k, 18 * k, 26 * k);
+        }
+
+        /// <summary>退出全屏时把放大过的字号与固定宽度还原（设计值在加载时抓一次，不从样式里猜）。</summary>
+        private void ResetFullscreenTypography()
+        {
+            CardTitle.FontSize = _titleSize;
+            CardArtist.FontSize = _artistSize;
+            CardAlbum.FontSize = _albumSize;
+            CardPositionText.FontSize = _positionSize;
+            CardDurationText.FontSize = _durationSize;
+            SideTabs.ClearValue(FrameworkElement.WidthProperty);
+            Stage.ColumnSpacing = 64;
         }
 
         /// <summary>宽窗口：右栏与左栏（封面 + 信息 + 控件）等高，上沿与封面上沿对齐。</summary>
@@ -366,12 +449,10 @@ namespace Ncrust.Player
                 slot = new Rect((width / 2 - guess) / 2, 48, guess, guess);
             }
 
-            // 真全屏：封面按窗口短边铺满、居中。
-            var fullCover = Math.Min(width, height);
-
-            // 封面元素按最大尺寸（真全屏）布局，贴 Root 左下：top-left = (0, height - base)。
-            // 三个状态都是「缩小 + 平移」：按最大尺寸渲染再缩小，任何状态下都清晰。
-            var baseSize = Math.Max(MiniCover, fullCover);
+            // 封面元素按卡片封面位的尺寸布局，贴 Root 左下：top-left = (0, height - base)。
+            // 迷你栏 / 卡片都是「缩小 + 平移」：按最大尺寸渲染再缩小，任何状态下都清晰。
+            // 真全屏不改封面位 —— 卡片封面位本身按屏幕放大了（ApplyFullscreenScale）。
+            var baseSize = (float)Math.Max(MiniCover, slot.Width);
             if (Math.Abs(CoverImage.Width - baseSize) > 0.5)
             {
                 CoverImage.Width = baseSize;
@@ -384,9 +465,14 @@ namespace Ncrust.Player
             _props.InsertScalar("CardScale", (float)slot.Width / baseSize);
             _props.InsertScalar("CardX", (float)slot.X);
             _props.InsertScalar("CardY", (float)slot.Y - baseTop);
-            _props.InsertScalar("FullScale", fullCover / baseSize);
-            _props.InsertScalar("FullX", (width - fullCover) / 2f);
-            _props.InsertScalar("FullY", (height - fullCover) / 2f - baseTop);
+
+            // 背景漂移的位移按窗口尺寸算（表达式里读 props.Width / props.Height）；
+            // 放大绕窗口中心，否则默认的中心（左上角）会让画面往右下跑。
+            _props.InsertScalar("Width", width);
+            _props.InsertScalar("Height", height);
+            var center = new Vector3(width / 2f, height / 2f, 0f);
+            ElementCompositionPreview.GetElementVisual(BackdropNear).CenterPoint = center;
+            ElementCompositionPreview.GetElementVisual(BackdropFar).CenterPoint = center;
 
             StartExpressionsOnce();
         }
@@ -407,18 +493,65 @@ namespace Ncrust.Player
             Bind(Card, "Translation", "Vector3(0, props.Travel * (1 - props.Progress), 0)");
             Bind(MiniBar, "Translation", "Vector3(0, -props.Travel * props.Progress, 0)");
 
-            // 值 = 迷你 + (卡片 - 迷你) * Progress + (全屏 - 卡片) * Fullscreen。
+            // 值 = 迷你 + (卡片 - 迷你) * Progress。
             // 迷你端随迷你栏上移、卡片端随卡片上滑，两端都是 Progress 的线性函数，线性插值与两者同步。
+            // 真全屏不参与这条插值：全屏就是卡片封面位按屏幕放大，卡片端的数值本身变了（ApplyFullscreenScale）。
             // Scale 是 Vector3：表达式必须返回 Vector3，标量会抛
             // 「expression output does not match animating property type」。
             const string scale =
-                "props.MiniScale + (props.CardScale - props.MiniScale) * props.Progress + (props.FullScale - props.CardScale) * props.Fullscreen";
+                "props.MiniScale + (props.CardScale - props.MiniScale) * props.Progress";
             Bind(CoverImage, "Scale", "Vector3(" + scale + ", " + scale + ", 1)");
             Bind(
                 CoverImage,
                 "Translation",
-                "Vector3(props.CardX * props.Progress + (props.FullX - props.CardX) * props.Fullscreen, " +
-                "props.MiniY + (props.CardY - props.MiniY) * props.Progress + (props.FullY - props.CardY) * props.Fullscreen, 0)");
+                "Vector3(props.CardX * props.Progress, " +
+                "props.MiniY + (props.CardY - props.MiniY) * props.Progress, 0)");
+
+            // 全屏背景的缓慢漂移（Apple Music 那种「颜色在慢慢流」）：两层同一张抽象图，
+            // 近层放大 1.04 → 1.26、往左上飘；远层 1.55 → 1.90、反向飘。两层的**不透明度也在动**
+            // （远层 0.30 → 0.75）—— 只剩色块的底，光靠位移看不出在动，得让颜色本身跟着变。
+            // 位移按窗口尺寸取百分比，换窗口大小不需要重建表达式 —— 与封面一样只启动一次。
+            const string nearScale = "(1.04 + 0.22 * props.Drift)";
+            Bind(BackdropNear, "Scale", "Vector3(" + nearScale + ", " + nearScale + ", 1)");
+            Bind(
+                BackdropNear,
+                "Translation",
+                "Vector3(props.Width * -0.035 * props.Drift, props.Height * 0.025 * props.Drift, 0)");
+
+            const string farScale = "(1.55 + 0.35 * (1 - props.Drift))";
+            Bind(BackdropFar, "Scale", "Vector3(" + farScale + ", " + farScale + ", 1)");
+            Bind(
+                BackdropFar,
+                "Translation",
+                "Vector3(props.Width * 0.028 * (1 - props.Drift), props.Height * -0.020 * (1 - props.Drift), 0)");
+            Bind(BackdropFar, "Opacity", "0.35 + 0.45 * props.Drift");
+        }
+
+        /// <summary>
+        /// Drift 0→1→0 的循环，46 秒一轮。用 16 段折线逼近正弦（每段约 2.9 秒，
+        /// 折线相对正弦的斜率误差约 1%），比给关键帧加缓动更像「呼吸」—— 缓动会在折返点留下速度突变。
+        /// 不用表达式的 sin()：那要赌表达式函数集的可用性，而这里多几个关键帧就够了。
+        /// </summary>
+        private void StartBackdropDrift()
+        {
+            if (_compositor == null || _driftStarted)
+            {
+                return;
+            }
+
+            _driftStarted = true;
+            const int steps = 16;
+            var drift = _compositor.CreateScalarKeyFrameAnimation();
+            for (var i = 0; i <= steps; i++)
+            {
+                var t = (float)i / steps;
+                var value = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * t));
+                drift.InsertKeyFrame(t, value);
+            }
+
+            drift.Duration = TimeSpan.FromSeconds(26);
+            drift.IterationBehavior = AnimationIterationBehavior.Forever;
+            _props.StartAnimation("Drift", drift);
         }
 
         private static string Describe(Rect rect) => rect.IsEmpty
@@ -486,6 +619,36 @@ namespace Ncrust.Player
                 }
             };
             CoverPreloader.Source = bitmap;
+
+            // 全屏底：同一张封面在代码里糊成一张抽象色场（见 CoverBlur），与封面一样等解码完成再替换，
+            // 换歌时旧底保留，不闪空。
+            _ = SetBackdropAsync(uri);
+        }
+
+        /// <summary>
+        /// 重算全屏背景。连续换歌时只采用最后一次的结果 —— 模糊是有成本的，
+        /// 追不上就丢掉，不要拿着旧歌的图覆盖新歌的。
+        /// </summary>
+        private async System.Threading.Tasks.Task SetBackdropAsync(Uri uri)
+        {
+            var version = ++_backdropVersion;
+            try
+            {
+                var bitmap = await CoverBlur.CreateAsync(uri);
+                if (version != _backdropVersion)
+                {
+                    return;
+                }
+
+                // 远近两层共用同一张抽象图（两层只是缩放与漂移不同）。
+                BackdropNear.Source = bitmap;
+                BackdropFar.Source = bitmap;
+            }
+            catch (Exception ex)
+            {
+                // 封面取不到 / 解码失败：底保持上一首的，不影响播放。
+                App.WriteCrashLog(ex);
+            }
         }
 
         private void OnIsPlayingChanged(bool playing)
@@ -708,7 +871,7 @@ namespace Ncrust.Player
 
             _fullscreen = fullscreen;
 
-            // 纯封面只属于真全屏：进入时让窗口进系统全屏（隐藏任务栏与标题栏），退出时还原。
+            // 真全屏走系统全屏（隐藏任务栏与标题栏），退出时还原。
             var view = ApplicationView.GetForCurrentView();
             if (fullscreen && !view.IsFullScreenMode)
             {
@@ -719,9 +882,48 @@ namespace Ncrust.Player
                 view.ExitFullScreenMode();
             }
 
+            if (fullscreen)
+            {
+                // 先入树再动画：底层的透明度由 Fullscreen 表达式驱动，此刻还是 0，不会闪。
+                FullscreenBackdrop.Visibility = Visibility.Visible;
+                // 卡片表面让开，露出下面那层氛围底 —— 全屏不是另一套布局，就是卡片本身放大。
+                // 笔刷在这里抓（不能在构造函数里抓：那时主题还没套上，拿到的是系统主题的浅色值）。
+                _cardSurface = Card.Background;
+                Card.Background = null;
+            }
+
+            // 系统全屏会改窗口尺寸，构图（封面 / 两栏 / 字号）跟着重算：同一套卡片布局的放大版。
+            ApplyCardLayout();
+            RebuildExpressions();
             ApplyHitTesting();
             AnimateScalar("Fullscreen", fullscreen ? 1f : 0f, expanding: fullscreen);
             UpdateSideActivity();
+
+            if (!fullscreen)
+            {
+                Card.Background = _cardSurface;
+                if (_compositor == null)
+                {
+                    FullscreenBackdrop.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    ScheduleBackdropHide();
+                }
+            }
+        }
+
+        /// <summary>
+        /// 退出全屏后等淡出走完再从可视树里拿掉底层：留在树里会继续参与绘制，
+        /// 全屏之外它本来就是 0 透明度的全窗口图像，没必要让它常驻。
+        /// </summary>
+        private async void ScheduleBackdropHide()
+        {
+            await System.Threading.Tasks.Task.Delay(BackdropHideDelayMs);
+            if (!_fullscreen)
+            {
+                FullscreenBackdrop.Visibility = Visibility.Collapsed;
+            }
         }
 
         /// <summary>
@@ -731,7 +933,7 @@ namespace Ncrust.Player
         private void ApplyHitTesting()
         {
             MiniBar.IsHitTestVisible = !_expanded;
-            Card.IsHitTestVisible = _expanded && !_fullscreen;
+            Card.IsHitTestVisible = _expanded;
             FullscreenLayer.IsHitTestVisible = _fullscreen;
 
             if (_compositor == null)
@@ -814,8 +1016,9 @@ namespace Ncrust.Player
                 return;
             }
 
-            var sideVisible = _expanded && !_fullscreen;
+            var sideVisible = _expanded;
             _lyrics.Active = sideVisible && SideTabs.SelectedIndex == LyricsTab;
+            // 全屏是歌词的主场：卡片里的那块停摆，全屏这块接着跑（同一份数据、同一个外推时钟）。
             _queue.Visible = sideVisible && SideTabs.SelectedIndex == QueueTab;
         }
 
@@ -913,8 +1116,6 @@ namespace Ncrust.Player
         private void CoverTapped(object sender, TappedRoutedEventArgs e) => Expand();
 
         private void FullscreenClick(object sender, RoutedEventArgs e) => ToggleFullscreen();
-
-        private void FullscreenDoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => SetFullscreen(false);
 
         private void PlayPauseClick(object sender, RoutedEventArgs e) => PlaybackHost.Engine.PlayPause();
 
