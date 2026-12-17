@@ -34,10 +34,14 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +80,7 @@ import kotlinx.coroutines.launch
 import android.widget.Toast
 
 @Composable
+@Suppress("OPT_IN_USAGE_ERROR")
 fun PlayerCard(
     song: SongItem?,
     isPlaying: Boolean,
@@ -805,6 +810,11 @@ fun PlayerCard(
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .height(56.dp)
+                .testTag("mini_player")
+                .semantics {
+                    testTagsAsResourceId = true
+                    if (!hasSong) disabled()
+                }
                 .graphicsLayer {
                     alpha = (1f - progress.value * 5f).coerceIn(0f, 1f)
                 }

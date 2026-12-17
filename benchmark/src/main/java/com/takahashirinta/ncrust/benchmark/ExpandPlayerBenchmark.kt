@@ -5,6 +5,8 @@ import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,16 +45,25 @@ class ExpandPlayerBenchmark {
 
         val w = device.displayWidth
         val h = device.displayHeight
-        val miniBarY = (h * 0.92f).toInt()
-        val topY = (h * 0.15f).toInt()
+        // 真实迷你条边界，不能用 h*.92：那可能落在导航栏而不是迷你条上。
+        // 找不到时明确拒绝测量，避免把导航/歌词滚动误报为播放器展开帧。
+        val miniBar = device.wait(
+            Until.findObject(By.res(PACKAGE, "mini_player")), 5_000
+        ) ?: error("请先开始一首歌，让 mini_player 可见，再测量 expandCollapse")
+        require(miniBar.isEnabled) { "队列为空时拒绝测量展开；请先开始一首歌" }
+        val miniBarX = miniBar.visibleBounds.centerX()
+        val miniBarY = miniBar.visibleBounds.centerY()
+        // 顶栏/封面拖拽区；0.1w 保证宽屏也避开右侧歌词/队列的滚动手势。
+        val topX = (w * 0.10f).toInt()
+        val topY = (h * 0.06f).toInt()
 
         // 从 miniBar 上滑到全屏（40 步模拟连续拖拽，让 progress 跟手）
-        device.swipe(w / 2, miniBarY, w / 2, topY, 40)
+        device.swipe(miniBarX, miniBarY, topX, topY, 40)
         device.waitForIdle()
         SystemClock.sleep(600)
 
         // 全屏下拉回 miniBar
-        device.swipe(w / 2, topY, w / 2, miniBarY, 40)
+        device.swipe(topX, topY, miniBarX, miniBarY, 40)
         device.waitForIdle()
         SystemClock.sleep(400)
     }
