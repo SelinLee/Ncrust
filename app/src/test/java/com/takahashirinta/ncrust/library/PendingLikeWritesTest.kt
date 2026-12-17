@@ -91,14 +91,100 @@ class PendingLikeWritesTest {
 
     @Test
     fun `account switch prevents queued writes and stale confirmation`() = runBlocking {
-        val state = PendingLikeWrites()
+        var account = 0
+        val state = PendingLikeWrites { account }
         val intent = state.record(42, true, "first")
+        account = 1
         assertFalse(state.submit(intent, { "second" }, { fail("wrong account write"); true }, { true }))
-        var credential = "first"
-        assertFalse(state.submit(intent, { credential }, { credential = "second"; true }, {
+        account = 0
+        assertFalse(state.submit(intent, { "first" }, { account = 1; true }, {
             fail("wrong account verification"); true
         }))
         assertEquals(mapOf(42L to true), state.snapshot())
+    }
+
+    @Test
+    fun `retry rejects another account without re-stamping the intent or advancing revision`() {
+        var account = 7
+        val state = PendingLikeWrites { account }
+        state.record(42, true, "first")
+        val beforeRetry = state.revision()
+
+        account = 8
+
+        assertNull(state.retry(42, true, "second"))
+        assertEquals(beforeRetry, state.revision())
+        assertEquals(mapOf(42L to true), state.snapshotForSession(7))
+        assertTrue(state.snapshotForSession(8).isEmpty())
+    }
+
+    @Test
+    fun `cookie rotation keeps identity but sends the fresh credential`() = runBlocking {
+        var credential = "stale"
+        val state = PendingLikeWrites { 3 }
+        val intent = state.record(42, true, credential)
+        credential = "fresh"
+        assertTrue(state.submit(intent, { credential }, {
+            assertEquals("fresh", it.credential)
+            assertEquals(3, it.accountEpoch)
+            true
+        }, {
+            assertEquals("fresh", it.credential)
+            true
+        }))
+        assertTrue(state.snapshot().isEmpty())
+    }
+
+    @Test
+    fun `persisted intent can be verified after process restoration`() = runBlocking {
+        val state = PendingLikeWrites(mapOf(42L to true)) { 9 }
+        val restored = state.retry(42, true, "fresh")!!
+        assertTrue(state.submit(restored, { "fresh" }, {
+            assertEquals("fresh", it.credential)
+            assertEquals(9, it.accountEpoch)
+            true
+        }, { true }))
+        assertTrue(state.snapshot().isEmpty())
+    }
+
+    @Test
+    fun `account snapshots stay isolated while full snapshot retains durable intents`() {
+        var account = 1
+        val state = PendingLikeWrites { account }
+        state.record(1L, true, "first")
+        state.record(2L, false, "first")
+        account = 2
+        state.record(3L, true, "second")
+
+        assertEquals(mapOf(1L to true, 2L to false, 3L to true), state.snapshot())
+        assertEquals(mapOf(1L to true, 2L to false), state.snapshotForSession(1))
+        assertEquals(mapOf(3L to true), state.snapshotForSession(2))
+
+        var merged = emptyMap<Long, Boolean>()
+        assertTrue(state.applySnapshotIfUnchanged(state.revision(), 2) { merged = it })
+        assertEquals(mapOf(3L to true), merged)
+    }
+
+    @Test
+    fun `same session local mutation really advances revision and rejects captured response`() {
+        val state = PendingLikeWrites { 4 }
+        val captured = state.revision()
+        state.noteLocalMutation()
+
+        assertEquals(captured + 1, state.revision())
+        assertFalse(state.applySnapshotIfUnchanged(captured, 4) { fail("stale snapshot applied") })
+        assertTrue(state.snapshot().isEmpty())
+    }
+
+    @Test
+    fun `previous account response is rejected even when revision is unchanged`() {
+        var account = 4
+        val state = PendingLikeWrites { account }
+        val captured = state.revision()
+        account = 5
+
+        assertFalse(state.applySnapshotIfUnchanged(captured, 4) { fail("previous account applied") })
+        assertTrue(state.applySnapshotIfUnchanged(captured, 5) { })
     }
 
     @Test

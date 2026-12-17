@@ -86,7 +86,7 @@ fun PlaylistDetailScreen(
     var confirmingDelete by remember(playlistId) { mutableStateOf(false) }
     var confirmingOrder by remember(playlistId) { mutableStateOf(false) }
     var confirmingDiscard by remember(playlistId) { mutableStateOf(false) }
-    var loadedCredential by remember(playlistId) { mutableStateOf(RetrofitClient.getCookie().orEmpty()) }
+    var loadedEpoch by remember(playlistId) { mutableIntStateOf(RetrofitClient.sessionEpoch()) }
     var loadGeneration by remember(playlistId) { mutableIntStateOf(0) }
     val revision by PlaylistManager.revision.collectAsState()
     val management by PlaylistManager.enabled.collectAsState()
@@ -119,9 +119,10 @@ fun PlaylistDetailScreen(
     fun loadSongs() {
         val token = ++loadGeneration
         val credential = RetrofitClient.getCookie().orEmpty()
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         coroutineScope.launch {
-            if (loadedCredential != credential) {
-                songs = emptyList(); snapshot = null; userId = 0; loadedCredential = credential
+            if (loadedEpoch != credentialEpoch) {
+                songs = emptyList(); snapshot = null; userId = 0; loadedEpoch = credentialEpoch
                 exitEdit(); pendingOrder = null
             }
             if (songs.isEmpty()) isLoading = true
@@ -130,7 +131,7 @@ fun PlaylistDetailScreen(
                 val reads = PlaylistReadApi(credential)
                 val metadata = reads.snapshot(playlistId)
                 val fresh = PlaylistApi.getPlaylistDetail(playlistId, credential)
-                if (token != loadGeneration || credential != RetrofitClient.getCookie().orEmpty()) return@launch
+                if (token != loadGeneration || credentialEpoch != RetrofitClient.sessionEpoch()) return@launch
                 snapshot = metadata
                 songs = fresh
                 val freshIds = fresh.map { it.id }
@@ -141,10 +142,10 @@ fun PlaylistDetailScreen(
                 revealedId = null
                 ContentCache.putPlaylistSongs(playlistId, fresh)
                 val owner = if (credential.isNotEmpty()) runCatching { reads.userId() }.getOrDefault(0) else 0
-                if (token == loadGeneration && credential == RetrofitClient.getCookie().orEmpty()) userId = owner
+                if (token == loadGeneration && credentialEpoch == RetrofitClient.sessionEpoch()) userId = owner
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (e: Exception) {
-                if (token != loadGeneration || credential != RetrofitClient.getCookie().orEmpty()) return@launch
+                if (token != loadGeneration || credentialEpoch != RetrofitClient.sessionEpoch()) return@launch
                 if (songs.isEmpty()) error = strings.loadFailed(e.message)
             } finally {
                 if (token == loadGeneration) isLoading = false

@@ -166,6 +166,7 @@ object PlaylistApi {
     suspend fun getPlaylistDetail(playlistId: Long, cookieOverride: String? = null): List<SongItem> = withContext(Dispatchers.IO) {
         // tracks 可能截断；完整性由调用方比对 trackIds 与 trackCount，参 spec/api/playlists.md。
         val credential = cookieOverride ?: RetrofitClient.getCookie().orEmpty()
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         val payload = mapOf(
             "id" to playlistId.toString(),
             "n" to "1000",
@@ -210,7 +211,7 @@ object PlaylistApi {
         val missingIds = allIds.filter { it !in tracksMap }
         val batchSize = 500
         for (start in missingIds.indices step batchSize) {
-            if (credential != RetrofitClient.getCookie().orEmpty()) throw com.takahashirinta.ncrust.playlist.PlaylistRequestException(
+            if (credentialEpoch != RetrofitClient.sessionEpoch()) throw com.takahashirinta.ncrust.playlist.PlaylistRequestException(
                 com.takahashirinta.ncrust.playlist.PlaylistProblem.ACCOUNT_CHANGED)
             val batch = missingIds.subList(start, minOf(start + batchSize, missingIds.size))
             val fetched = fetchSongDetails(batch, credential)
@@ -267,6 +268,7 @@ object PlaylistApi {
     }
 
     private suspend fun fetchSongDetails(ids: List<Long>, cookie: String? = RetrofitClient.getCookie()): List<SongItem> = withContext(Dispatchers.IO) {        val cArray = JSONArray()
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         ids.forEach { id -> cArray.put(JSONObject().put("id", id)) }
         val payload = mapOf("c" to cArray.toString())
         // Single retry with 500ms delay to survive transient network blips on large playlists.
@@ -278,7 +280,7 @@ object PlaylistApi {
                     response.body?.string()
                 } ?: return@repeat
                 val json = JSONObject(body)
-                if (cookie == RetrofitClient.getCookie()) reportBusinessCode(json.optInt("code", -1))
+                if (credentialEpoch == RetrofitClient.sessionEpoch()) reportBusinessCode(json.optInt("code", -1))
                 val songArray = json.optJSONArray("songs") ?: return@repeat
                 val privileges = parsePrivileges(json.optJSONArray("privileges"))
                 return@withContext (0 until songArray.length()).map { i ->

@@ -73,14 +73,14 @@ object PlaylistManager {
     }
     fun dismissNotice(serial: Long) { _notice.update { if (it?.serial == serial) null else it } }
     @Volatile private var cookie = ""
-    @Volatile private var observedCookie = ""
+    @Volatile private var observedSession = 0
     @Volatile private var generation = 0L
     private var pendingCommand: PlaylistCommand? = null
     private fun prefs() = app!!.getSharedPreferences("ncrust_settings", Context.MODE_PRIVATE)
 
     fun init(context: Context) {
         app = context.applicationContext
-        observedCookie = RetrofitClient.getCookie().orEmpty()
+        observedSession = RetrofitClient.sessionEpoch()
         _enabled.value = prefs().getBoolean("playlist_management_enabled", false)
     }
     fun setEnabled(context: Context, value: Boolean) {
@@ -90,9 +90,9 @@ object PlaylistManager {
         if (!value) close()
     }
     fun accountChanged() {
-        val now = RetrofitClient.getCookie().orEmpty()
-        if (observedCookie != now) {
-            observedCookie = now
+        val now = RetrofitClient.sessionEpoch()
+        if (observedSession != now) {
+            observedSession = now
             generation++
             cookie = ""
             pendingCommand = null
@@ -111,30 +111,31 @@ object PlaylistManager {
         cookie = RetrofitClient.getCookie().orEmpty()
         val token = ++generation
         val credential = cookie
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         _state.value = PlaylistPanelState(visible = true, request = request, loading = true)
         scope.launch {
             try {
                 if (credential.isEmpty()) throw PlaylistRequestException(PlaylistProblem.LOGIN)
                 val gateway = NetworkPlaylistGateway(credential)
                 val uid = gateway.userId()
-                if (!current(token, credential)) return@launch
+                if (!current(token, credentialEpoch)) return@launch
                 val restored = restore(uid)
                 if (restored != null) {
                     pendingCommand = restored
-                    publish(token, credential) { PlaylistPanelState(visible = true, request = requestFor(restored), ownerId = uid,
+                    publish(token, credentialEpoch) { PlaylistPanelState(visible = true, request = requestFor(restored), ownerId = uid,
                         draft = restored.draft ?: PlaylistDraft("", "", 10),
                         result = PlaylistResult(PlaylistOutcome.PENDING, restored.playlistId.takeIf { it > 0 }, problem = PlaylistProblem.INCOMPLETE)) }
                     return@launch
                 }
                 val list = if (request.mode == PlaylistPanelMode.ADD) gateway.collection(uid) else PlaylistCollection(emptyList(), false)
                 val snapshot = if (request.playlistId > 0) gateway.snapshot(request.playlistId) else null
-                if (!current(token, credential)) return@launch
-                publish(token, credential) { it.copy(loading = false, ownerId = uid, collection = list, snapshot = snapshot,
+                if (!current(token, credentialEpoch)) return@launch
+                publish(token, credentialEpoch) { it.copy(loading = false, ownerId = uid, collection = list, snapshot = snapshot,
                     draft = snapshot?.let { s -> PlaylistDraft(s.info.name, s.description, s.info.privacy) } ?: it.draft,
                     problem = if (snapshot != null && !snapshot.info.isOwnedBy(uid)) PlaylistProblem.PERMISSION else null) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                publish(token, credential) { it.copy(loading = false,
+                publish(token, credentialEpoch) { it.copy(loading = false,
                     problem = (error as? PlaylistRequestException)?.problem ?: PlaylistProblem.NETWORK) }
             }
         }
@@ -153,31 +154,32 @@ object PlaylistManager {
         cookie = RetrofitClient.getCookie().orEmpty()
         val token = ++generation
         val credential = cookie
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         _state.value = PlaylistPanelState(request = request, loading = true, background = true)
         scope.launch {
             try {
                 if (credential.isEmpty()) throw PlaylistRequestException(PlaylistProblem.LOGIN)
                 val gateway = NetworkPlaylistGateway(credential)
                 val uid = gateway.userId()
-                if (!current(token, credential)) return@launch
+                if (!current(token, credentialEpoch)) return@launch
                 restore(uid)?.let { restored ->
                     pendingCommand = restored
-                    publish(token, credential) { PlaylistPanelState(visible = true, request = requestFor(restored), ownerId = uid,
+                    publish(token, credentialEpoch) { PlaylistPanelState(visible = true, request = requestFor(restored), ownerId = uid,
                         draft = restored.draft ?: PlaylistDraft("", "", 10),
                         result = PlaylistResult(PlaylistOutcome.PENDING, restored.playlistId.takeIf { it > 0 }, problem = PlaylistProblem.INCOMPLETE)) }
                     return@launch
                 }
                 val snapshot = if (request.playlistId > 0) gateway.snapshot(request.playlistId) else null
-                if (!current(token, credential)) return@launch
+                if (!current(token, credentialEpoch)) return@launch
                 // 收藏 / 取消收藏只对他人歌单；其余写入只对本人歌单。
                 val subscription = request.mode == PlaylistPanelMode.SUBSCRIBE || request.mode == PlaylistPanelMode.UNSUBSCRIBE
                 if (snapshot != null && snapshot.info.isOwnedBy(uid) == subscription) throw PlaylistRequestException(PlaylistProblem.PERMISSION)
-                publish(token, credential) { it.copy(loading = false, ownerId = uid, snapshot = snapshot,
+                publish(token, credentialEpoch) { it.copy(loading = false, ownerId = uid, snapshot = snapshot,
                     targetName = snapshot?.info?.name.orEmpty()) }
-                if (current(token, credential)) submit()
+                if (current(token, credentialEpoch)) submit()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                publish(token, credential) { it.copy(loading = false, background = false, visible = true,
+                publish(token, credentialEpoch) { it.copy(loading = false, background = false, visible = true,
                     problem = (error as? PlaylistRequestException)?.problem ?: PlaylistProblem.NETWORK) }
             }
         }
@@ -221,6 +223,7 @@ object PlaylistManager {
         val credential = cookie
         val token = ++generation
         _batch.value = PlaylistBatch(visible = true, running = true, total = ids.size)
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         scope.launch {
             fun fail(problem: PlaylistProblem) {
                 _batch.update { it.copy(running = false, problem = problem, failed = it.total) }
@@ -231,13 +234,13 @@ object PlaylistManager {
                 catch (_: Exception) { 0L }
             if (uid <= 0) { fail(PlaylistProblem.LOGIN); return@launch }
             val repository = PlaylistRepository(gateway,
-                accountCurrent = { current(token, credential) },
+                accountCurrent = { current(token, credentialEpoch) },
                 backupSnapshot = { snapshot -> backup(uid, snapshot) })
             var deleted = 0
             var failed = 0
             var problem: PlaylistProblem? = null
             for ((index, id) in ids.withIndex()) {
-                if (!current(token, credential)) break
+                if (!current(token, credentialEpoch)) break
                 val result = try {
                     repository.execute(PlaylistCommand(PlaylistAction.DELETE, id))
                 } catch (cancelled: CancellationException) {
@@ -300,7 +303,9 @@ object PlaylistManager {
         accountChanged()
         if (_state.value.request == null) return
         val token = generation
-        val credential = cookie
+        val credential = RetrofitClient.getCookie().orEmpty()
+        cookie = credential
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         val owner = _state.value.ownerId
         _state.update { it.copy(busy = true, problem = null, result = null) }
         pendingCommand = command
@@ -308,15 +313,15 @@ object PlaylistManager {
             val result = try {
                 if (!verifyOnly) persist(owner, command)
                 val repository = PlaylistRepository(NetworkPlaylistGateway(credential),
-                    accountCurrent = { current(token, credential) },
+                    accountCurrent = { current(token, credentialEpoch) },
                     backupSnapshot = { snapshot ->
                         val file = backup(owner, snapshot)
-                        publish(token, credential) { it.copy(backupFile = file) }
+                        publish(token, credentialEpoch) { it.copy(backupFile = file) }
                     })
                 if (verifyOnly) repository.verify(command) else repository.execute(command)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { PlaylistResult(PlaylistOutcome.FAILED, command.playlistId.takeIf { it > 0 }, problem = PlaylistProblem.NETWORK) }
-            if (!current(token, credential)) return@launch
+            if (!current(token, credentialEpoch)) return@launch
             val nextCommand = command.copy(playlistId = result.playlistId ?: command.playlistId)
             pendingCommand = nextCommand
             if (result.outcome == PlaylistOutcome.PENDING || result.outcome == PlaylistOutcome.PARTIAL) runCatching { persist(owner, nextCommand) }
@@ -329,11 +334,11 @@ object PlaylistManager {
                 val name = (result.snapshot?.info?.name ?: command.draft?.name ?: finished.targetName).orEmpty()
                 notify(noticeKindFor(command.action), command.songIds.size, name, result.playlistId)
                 if (command.action == PlaylistAction.SUBSCRIBE || command.action == PlaylistAction.UNSUBSCRIBE)
-                    applySubscription(command.action == PlaylistAction.SUBSCRIBE, command.playlistId, finished.snapshot, credential)
+                    applySubscription(command.action == PlaylistAction.SUBSCRIBE, command.playlistId, finished.snapshot, credentialEpoch)
                 pendingCommand = null
-                publish(token, credential) { PlaylistPanelState() }
+                publish(token, credentialEpoch) { PlaylistPanelState() }
             } else {
-                publish(token, credential) { it.copy(busy = false, result = result, snapshot = result.snapshot ?: it.snapshot,
+                publish(token, credentialEpoch) { it.copy(busy = false, result = result, snapshot = result.snapshot ?: it.snapshot,
                     visible = true, background = false) }
             }
         }
@@ -349,8 +354,8 @@ object PlaylistManager {
         else -> PlaylistNoticeKind.SAVED
     }
     /** 库页读到列表后发布；凭据已变（切号）的结果直接丢弃。 */
-    fun publishLibrary(ownerId: Long, collection: PlaylistCollection, credential: String) {
-        if (ownerId > 0 && credential.isNotEmpty() && credential == RetrofitClient.getCookie().orEmpty())
+    fun publishLibrary(ownerId: Long, collection: PlaylistCollection, expectedSession: Int) {
+        if (ownerId > 0 && expectedSession == RetrofitClient.sessionEpoch())
             _library.value = PlaylistLibrary(ownerId, collection)
     }
 
@@ -359,11 +364,12 @@ object PlaylistManager {
         if (!_enabled.value) return
         val credential = RetrofitClient.getCookie().orEmpty()
         if (credential.isEmpty()) return
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         scope.launch {
             try {
                 val gateway = NetworkPlaylistGateway(credential)
                 val uid = gateway.userId()
-                if (uid > 0) publishLibrary(uid, gateway.collection(uid), credential)
+                if (uid > 0) publishLibrary(uid, gateway.collection(uid), credentialEpoch)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { }
         }
@@ -381,19 +387,19 @@ object PlaylistManager {
     }
 
     /** 读回确认后先就地更新列表，让各页按钮立刻翻转，再补读一次服务端列表作准。 */
-    private fun applySubscription(subscribed: Boolean, id: Long, snapshot: PlaylistSnapshot?, credential: String) {
+    private fun applySubscription(subscribed: Boolean, id: Long, snapshot: PlaylistSnapshot?, expectedSession: Int) {
         _library.update { library ->
             library ?: return@update null
             val rest = library.collection.items.filterNot { it.id == id }
             val items = if (subscribed && snapshot != null) rest + snapshot.info.copy(subscribed = true) else rest
-            if (credential == RetrofitClient.getCookie().orEmpty()) library.copy(collection = library.collection.copy(items = items)) else library
+            if (expectedSession == RetrofitClient.sessionEpoch()) library.copy(collection = library.collection.copy(items = items)) else library
         }
         refreshLibrary()
     }
 
-    private fun current(token: Long, credential: String) = token == generation && credential == RetrofitClient.getCookie().orEmpty()
-    private fun publish(token: Long, credential: String, transform: (PlaylistPanelState) -> PlaylistPanelState) {
-        _state.update { if (current(token, credential)) transform(it) else it }
+    private fun current(token: Long, expectedSession: Int) = token == generation && expectedSession == RetrofitClient.sessionEpoch()
+    private fun publish(token: Long, expectedSession: Int, transform: (PlaylistPanelState) -> PlaylistPanelState) {
+        _state.update { if (current(token, expectedSession)) transform(it) else it }
     }
     private fun requestFor(command: PlaylistCommand) = PlaylistPanelRequest(when (command.action) {
         PlaylistAction.CREATE -> PlaylistPanelMode.CREATE

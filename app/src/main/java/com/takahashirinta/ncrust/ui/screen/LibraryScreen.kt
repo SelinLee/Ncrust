@@ -97,7 +97,7 @@ fun LibraryScreen(
     var playlistOwnerId by remember { mutableLongStateOf(0) }
     var playlistComplete by remember { mutableStateOf(true) }
     var playlistLoadGeneration by remember { mutableIntStateOf(0) }
-    var playlistCredential by remember { mutableStateOf(RetrofitClient.getCookie().orEmpty()) }
+    var playlistEpoch by remember { mutableIntStateOf(RetrofitClient.sessionEpoch()) }
     val playlistRevision by PlaylistManager.revision.collectAsState()
     val playlistManagement by PlaylistManager.enabled.collectAsState()
     var isLoadingPlaylists by remember { mutableStateOf(false) }
@@ -143,13 +143,14 @@ fun LibraryScreen(
 
     fun loadPlaylists() {
         val token = ++playlistLoadGeneration
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         coroutineScope.launch {
             val credential = RetrofitClient.getCookie().orEmpty()
-            if (playlistCredential != credential) {
+            if (playlistEpoch != credentialEpoch) {
                 playlists = emptyList()
                 playlistOwnerId = 0
                 playlistComplete = false
-                playlistCredential = credential
+                playlistEpoch = credentialEpoch
             }
             isLoadingPlaylists = true
             playlistError = null
@@ -162,21 +163,21 @@ fun LibraryScreen(
                     val gateway = NetworkPlaylistGateway(credential)
                     val userId = gateway.userId()
                     val result = gateway.collection(userId)
-                    if (token != playlistLoadGeneration || credential != RetrofitClient.getCookie().orEmpty()) return@launch
+                    if (token != playlistLoadGeneration || credentialEpoch != RetrofitClient.sessionEpoch()) return@launch
                     playlistOwnerId = userId
                     playlists = result.items
                     playlistComplete = result.complete
                     // 同一份列表也是首页 / 搜索 / 详情判断「已收藏」的依据。
-                    PlaylistManager.publishLibrary(userId, result, credential)
+                    PlaylistManager.publishLibrary(userId, result, credentialEpoch)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
             } catch (e: Exception) {
-                if (token != playlistLoadGeneration || credential != RetrofitClient.getCookie().orEmpty()) return@launch
+                if (token != playlistLoadGeneration || credentialEpoch != RetrofitClient.sessionEpoch()) return@launch
                 playlistError = if (!CookieManager.hasCookie(context))
                     strings.notLoggedInForPlaylists
                 else strings.loadFailed(e.message)
             } finally {
-                if (token == playlistLoadGeneration && credential == RetrofitClient.getCookie().orEmpty()) isLoadingPlaylists = false
+                if (token == playlistLoadGeneration && credentialEpoch == RetrofitClient.sessionEpoch()) isLoadingPlaylists = false
             }
         }
     }

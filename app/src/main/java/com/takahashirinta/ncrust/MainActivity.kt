@@ -1075,11 +1075,12 @@ fun MainScreen(
 
     fun loadPlaylistAndPlay(playlistId: Long, action: BatchQueueAction = BatchQueueAction.PLAY_NOW) {
         val credential = RetrofitClient.getCookie().orEmpty()
+        val credentialEpoch = RetrofitClient.sessionEpoch()
         coroutineScope.launch {
             try {
                 val metadata = com.takahashirinta.ncrust.playlist.PlaylistReadApi(credential).snapshot(playlistId)
                 val songs = PlaylistApi.getPlaylistDetail(playlistId, credential)
-                if (credential != RetrofitClient.getCookie().orEmpty()) return@launch
+                if (credentialEpoch != RetrofitClient.sessionEpoch()) return@launch
                 if (metadata.idsComplete && songs.map { it.id } == metadata.trackIds && songs.isNotEmpty()) {
                     when (action) {
                         BatchQueueAction.PLAY_NOW -> playPlaylistFrom(songs, songs.first().id)
@@ -1089,7 +1090,7 @@ fun MainScreen(
                 } else Toast.makeText(context, playlistStrings.playlists.incomplete, Toast.LENGTH_SHORT).show()
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {
-                if (credential == RetrofitClient.getCookie().orEmpty())
+                if (credentialEpoch == RetrofitClient.sessionEpoch())
                     Toast.makeText(context, playlistStrings.playlists.network, Toast.LENGTH_SHORT).show()
             }
         }

@@ -127,7 +127,9 @@ object LibraryManager {
                     else (gson.fromJson<MutableMap<Long, Boolean>>(json, pendingSongsType)
                         ?: mutableMapOf())
                 }.getOrDefault(mutableMapOf())
-                PendingLikeWrites(parsed).also { cachedPendingSongs = it }
+                PendingLikeWrites(parsed) {
+                    com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch()
+                }.also { cachedPendingSongs = it }
             }
         }
     }
@@ -190,10 +192,13 @@ object LibraryManager {
     }
 
     /** 未获云端确认的点赞操作（songId -> 期望红心状态），供 UI 显示"仅本地/待重试"。 */
-    fun getPendingSyncSongIds(context: Context): Set<Long> = pendingSnapshot(context).keys
+    fun getPendingSyncSongIds(context: Context): Set<Long> = ensurePendingLoaded(context)
+        .snapshotForSession(com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch()).keys
 
     fun isSongPendingSync(context: Context, songId: Long): Boolean =
-        ensurePendingLoaded(context).snapshot().containsKey(songId)
+        ensurePendingLoaded(context).snapshotForSession(
+            com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch()
+        ).containsKey(songId)
 
     /**
      * 待同步表的快照（songId -> 期望红心状态）。必须用副本：pushLikeBlocking 成功后会改写
@@ -230,11 +235,15 @@ object LibraryManager {
         return ok
     }
 
-    private fun pushLike(context: Context, songId: Long, like: Boolean) {
+    /** 调用方必须持有 pendingLock，并在发布 songs/likedIds 缓存之前登记意图。 */
+    private fun recordLike(context: Context, songId: Long, like: Boolean): PendingLikeWrites.Intent =
+        ensurePendingLoaded(context).record(songId, like,
+            com.takahashirinta.ncrust.network.RetrofitClient.getCookie().orEmpty(),
+            com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch())
+
+    /** persist / dispatch 均在 pendingLock 外执行，锁内绝不发网络请求。 */
+    private fun pushLike(context: Context, intent: PendingLikeWrites.Intent) {
         val app = context.applicationContext
-        val intent = ensurePendingLoaded(app).record(songId, like,
-            com.takahashirinta.ncrust.network.RetrofitClient.getCookie().orEmpty())
-        persistPending(app)
         ioScope.launch { pushLikeBlocking(app, intent) }
     }
 
@@ -267,11 +276,13 @@ object LibraryManager {
      */
     suspend fun retryPendingSync(context: Context) = withContext(Dispatchers.IO) {
         if (!isLoggedIn(context)) return@withContext
-        val plans = planPendingLikeRetries(pendingSnapshot(context))
+        val requestEpoch = com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch()
+        val plans = planPendingLikeRetries(ensurePendingLoaded(context).snapshotForSession(requestEpoch))
         if (plans.isEmpty()) return@withContext
         for ((songId, desired) in plans) {
             val intent = ensurePendingLoaded(context).retry(songId, desired,
-                com.takahashirinta.ncrust.network.RetrofitClient.getCookie().orEmpty()) ?: continue
+                com.takahashirinta.ncrust.network.RetrofitClient.getCookie().orEmpty(),
+                requestEpoch) ?: continue
             persistPending(context)
             pushLikeBlocking(context, intent)
         }
@@ -295,64 +306,81 @@ object LibraryManager {
 
     // ==================== 单曲（收藏） ====================
 
-    /** 收藏（收藏）单曲：先落本地缓存，再异步同步到云端。 */
+    /** 收藏（收藏）单曲：登记待同步意图与本地缓存在同一事务，随后再异步入云。 */
     fun saveSong(context: Context, song: SongItem) {
-        val songs = ensureSongsLoaded(context)
-        val added: Boolean
-        synchronized(songsLock) {
-            added = songs.none { it.id == song.id }
-            if (added) songs.add(0, song)
+        val app = context.applicationContext
+        val songs = ensureSongsLoaded(app)
+        var intent: PendingLikeWrites.Intent? = null
+        var added = false
+        synchronized(pendingLock) {
+            if (synchronized(songsLock) { songs.none { it.id == song.id } }) {
+                if (isLoggedIn(app)) intent = recordLike(app, song.id, true)
+                synchronized(songsLock) {
+                    // 底表与已加载列表是两份缓存，乐观写必须同时动：isSongSaved 以底表为真源，
+                    // 只写 cachedSongs 的话刷新前的判定会读到旧表（issue #33）。新收藏插头部，
+                    // 与云端「最新在前」的顺序一致。
+                    if (songs.none { it.id == song.id }) songs.add(0, song)
+                }
+                synchronized(idsLock) {
+                    cachedLikedIds = listOf(song.id) + ensureLikedIdsLoaded(app)
+                }
+                added = true
+            }
         }
         if (added) {
-            // 底表与已加载列表是两份缓存，乐观写必须同时动：isSongSaved 以底表为真源，
-            // 只写 cachedSongs 的话刷新前的判定会读到旧表（issue #33）。新收藏插头部，
-            // 与云端「最新在前」的顺序一致。
-            synchronized(idsLock) {
-                cachedLikedIds = listOf(song.id) + ensureLikedIdsLoaded(context)
-            }
-            scheduleFlush(context)
-            if (isLoggedIn(context)) pushLike(context, song.id, true)
+            if (intent != null) persistPending(app) else scheduleFlush(app)
+            intent?.let { pushLike(app, it) }
         }
     }
 
     fun saveSongs(context: Context, newSongs: List<SongItem>) {
-        val songs = ensureSongsLoaded(context)
-        val added = mutableListOf<SongItem>()
-        synchronized(songsLock) {
-            for (song in newSongs) {
-                if (songs.none { it.id == song.id }) {
-                    songs.add(0, song)
-                    added.add(song)
+        val app = context.applicationContext
+        val songs = ensureSongsLoaded(app)
+        val intents = mutableListOf<PendingLikeWrites.Intent>()
+        var added = emptyList<SongItem>()
+        synchronized(pendingLock) {
+            added = synchronized(songsLock) {
+                val known = songs.mapTo(mutableSetOf()) { it.id }
+                newSongs.filter { known.add(it.id) }
+            }
+            if (added.isNotEmpty()) {
+                if (isLoggedIn(app)) added.mapTo(intents) { recordLike(app, it.id, true) }
+                synchronized(songsLock) {
+                    for (song in added) if (songs.none { it.id == song.id }) songs.add(0, song)
+                }
+                synchronized(idsLock) {
+                    cachedLikedIds = added.map { it.id } + ensureLikedIdsLoaded(app)
                 }
             }
         }
         if (added.isNotEmpty()) {
-            synchronized(idsLock) {
-                cachedLikedIds = added.map { it.id } + ensureLikedIdsLoaded(context)
-            }
-            scheduleFlush(context)
-            if (isLoggedIn(context)) added.forEach { pushLike(context, it.id, true) }
+            if (intents.isNotEmpty()) persistPending(app) else scheduleFlush(app)
+            intents.forEach { pushLike(app, it) }
         }
     }
 
-    /** 取消收藏（或为取消收藏）单曲：移除本地缓存，异步同步云端。 */
+    /** 取消收藏：登记待同步意图与移除本地缓存在同一事务，随后再异步入云。 */
     fun removeSong(context: Context, songId: Long) {
-        val songs = ensureSongsLoaded(context)
-        val removedFromSongs: Boolean
-        synchronized(songsLock) {
-            removedFromSongs = songs.removeAll { it.id == songId }
+        val app = context.applicationContext
+        val songs = ensureSongsLoaded(app)
+        var intent: PendingLikeWrites.Intent? = null
+        var removed = false
+        synchronized(pendingLock) {
+            val inSongs = synchronized(songsLock) { songs.any { it.id == songId } }
+            val inIds = synchronized(idsLock) { ensureLikedIdsLoaded(app).contains(songId) }
+            if (inSongs || inIds) {
+                if (isLoggedIn(app)) intent = recordLike(app, songId, false)
+                // 底表也要摘，否则 isSongSaved 仍为 true，且整页未加载时不会发取消请求（issue #33）。
+                synchronized(songsLock) { songs.removeAll { it.id == songId } }
+                synchronized(idsLock) {
+                    cachedLikedIds = ensureLikedIdsLoaded(app).filterNot { it == songId }
+                }
+                removed = true
+            }
         }
-        // 底表也要摘。歌在底表但不在已加载页时（issue #33 的场景），只清 cachedSongs 会：
-        // ① isSongSaved 仍返回 true；② removed=false 连取消收藏的云端写都不发。
-        val removedFromIds: Boolean
-        synchronized(idsLock) {
-            val ids = ensureLikedIdsLoaded(context)
-            removedFromIds = ids.contains(songId)
-            if (removedFromIds) cachedLikedIds = ids.filterNot { it == songId }
-        }
-        if (removedFromSongs || removedFromIds) {
-            scheduleFlush(context)
-            if (isLoggedIn(context)) pushLike(context, songId, false)
+        if (removed) {
+            if (intent != null) persistPending(app) else scheduleFlush(app)
+            intent?.let { pushLike(app, it) }
         }
     }
 
@@ -385,25 +413,34 @@ object LibraryManager {
 
     /** 收藏专辑（订阅云端）：先落本地缓存，再异步同步云端。 */
     fun subscribeAlbum(context: Context, album: AlbumInfo) {
-        val albums = ensureAlbumsLoaded(context)
-        synchronized(albumsLock) {
-            albums.removeAll { it.albumId == album.albumId }
-            albums.add(0, album)
+        val app = context.applicationContext
+        val albums = ensureAlbumsLoaded(app)
+        synchronized(pendingLock) {
+            ensurePendingLoaded(app).noteLocalMutation()
+            synchronized(albumsLock) {
+                albums.removeAll { it.albumId == album.albumId }
+                albums.add(0, album)
+            }
         }
-        scheduleFlush(context)
-        if (isLoggedIn(context)) pushSubAlbum(album.albumId, true)
+        scheduleFlush(app)
+        if (isLoggedIn(app)) pushSubAlbum(album.albumId, true)
     }
 
     /** 取消收藏专辑：仅移除专辑订阅（不影响收藏单曲，二者解耦）。 */
     fun removeAlbum(context: Context, albumId: Long) {
-        val albums = ensureAlbumsLoaded(context)
-        val removed: Boolean
-        synchronized(albumsLock) {
-            removed = albums.removeAll { it.albumId == albumId }
+        val app = context.applicationContext
+        val albums = ensureAlbumsLoaded(app)
+        var removed = false
+        synchronized(pendingLock) {
+            if (synchronized(albumsLock) { albums.any { it.albumId == albumId } }) {
+                ensurePendingLoaded(app).noteLocalMutation()
+                synchronized(albumsLock) { albums.removeAll { it.albumId == albumId } }
+                removed = true
+            }
         }
         if (removed) {
-            scheduleFlush(context)
-            if (isLoggedIn(context)) pushSubAlbum(albumId, false)
+            scheduleFlush(app)
+            if (isLoggedIn(app)) pushSubAlbum(albumId, false)
         }
     }
 
@@ -414,6 +451,14 @@ object LibraryManager {
      * 未登录返回 false。返回是否成功拉取（供调用方判断是否需要提示）。
      */
     suspend fun refreshFromCloud(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val requestEpoch = com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch()
+        val pendingWrites = ensurePendingLoaded(context)
+        val refreshRevision = synchronized(pendingLock) {
+            if (requestEpoch != com.takahashirinta.ncrust.network.RetrofitClient.sessionEpoch()) {
+                return@withContext false
+            }
+            pendingWrites.revision()
+        }
         if (!CookieManager.hasCookie(context)) {
             Log.w(TAG, "refreshFromCloud: no cookie, skip")
             return@withContext false
@@ -431,14 +476,13 @@ object LibraryManager {
         // 单曲：先拉全量有序 trackIds 作底表，只需首屏分批详情即可渲染(懒加载)。
         // 关键：只有服务端**权威确认**（Success）才覆盖本地；Failure（网络/业务码/结构异常）
         // 时保留现有本地收藏，绝不把一次抖动折叠成空列表覆盖用户数据。
-        val pendingWrites = ensurePendingLoaded(context)
-        val refreshRevision = pendingWrites.revision()
         when (val liked = PlaylistApi.getLikedTrackIds(uid)) {
             is PlaylistApi.LikedIdsResult.Failure -> {
                 Log.w(TAG, "refreshFromCloud: liked read failed (${liked.reason}); keep local cache")
             }
             is PlaylistApi.LikedIdsResult.Success -> {
-                val likedIds = mergePendingLikeIds(liked.ids, pendingSnapshot(context))
+                // 全量 snapshot 只用于持久化；云真值只能叠加本次请求账号的 pending。
+                val likedIds = mergePendingLikeIds(liked.ids, pendingWrites.snapshotForSession(requestEpoch))
                 Log.i(TAG, "refreshFromCloud: likedIds=${likedIds.size}")
                 val firstBatch = if (likedIds.size > LIKED_BATCH_SIZE) likedIds.take(LIKED_BATCH_SIZE) else likedIds
                 val firstSongs = runCatching {
@@ -446,19 +490,21 @@ object LibraryManager {
                 }.getOrDefault(emptyList())
                 // 详情批量拉取失败时不要用空列表覆盖（firstBatch 非空却拿到空 = 异常）；
                 // 云端确认"收藏为空"（firstBatch 为空）时才允许清空。
-                val applied = pendingWrites.applySnapshotIfUnchanged(refreshRevision) { pending ->
-                    if (firstBatch.isEmpty() || firstSongs.isNotEmpty()) {
-                        synchronized(songsLock) {
-                            val retained = ensureSongsLoaded(context).filter { pending[it.id] == true }
-                            cachedSongs = (retained + firstSongs).distinctBy { it.id }
-                                .filter { pending[it.id] != false }.toMutableList()
+                val applied = synchronized(pendingLock) {
+                    pendingWrites.applySnapshotIfUnchanged(refreshRevision, requestEpoch) { pending ->
+                        if (firstBatch.isEmpty() || firstSongs.isNotEmpty()) {
+                            synchronized(songsLock) {
+                                val retained = ensureSongsLoaded(context).filter { pending[it.id] == true }
+                                cachedSongs = (retained + firstSongs).distinctBy { it.id }
+                                    .filter { pending[it.id] != false }.toMutableList()
+                            }
+                        } else {
+                            Log.w(TAG, "refreshFromCloud: liked detail fetch empty for ${firstBatch.size} ids, keep local")
                         }
-                    } else {
-                        Log.w(TAG, "refreshFromCloud: liked detail fetch empty for ${firstBatch.size} ids, keep local")
+                        synchronized(idsLock) { cachedLikedIds = mergePendingLikeIds(liked.ids, pending) }
                     }
-                    synchronized(idsLock) { cachedLikedIds = mergePendingLikeIds(liked.ids, pending) }
                 }
-                if (!applied) Log.i(TAG, "refreshFromCloud: local intent changed during read; keep newer state")
+                if (!applied) Log.i(TAG, "refreshFromCloud: session or local revision changed; keep newer songs")
                 // 普通刷新不能确认在途写入：它可能读到写入前的旧状态。
                 // 只有串行写任务自己的读回才清除与该任务身份一致的意图。
                 anySuccess = true
@@ -469,17 +515,22 @@ object LibraryManager {
             // 翻完所有页：只取第一页会让收藏数超一页时最早的专辑不显示，并让详情页误判未收藏。
             val cloudAlbums = PlaylistApi.getAllSubscribedAlbums()
             Log.i(TAG, "refreshFromCloud: albums=${cloudAlbums.size}")
-            synchronized(albumsLock) {
-                cachedAlbums = cloudAlbums.map {
-                    AlbumInfo(
-                        albumId = it.albumId,
-                        name = it.name,
-                        picUrl = it.picUrl,
-                        artist = it.artist,
-                        songCount = it.songCount
-                    )
-                }.toMutableList()
+            val applied = synchronized(pendingLock) {
+                pendingWrites.applySnapshotIfUnchanged(refreshRevision, requestEpoch) {
+                    synchronized(albumsLock) {
+                        cachedAlbums = cloudAlbums.map {
+                            AlbumInfo(
+                                albumId = it.albumId,
+                                name = it.name,
+                                picUrl = it.picUrl,
+                                artist = it.artist,
+                                songCount = it.songCount
+                            )
+                        }.toMutableList()
+                    }
+                }
             }
+            if (!applied) Log.i(TAG, "refreshFromCloud: session or local revision changed; keep newer albums")
             anySuccess = true
         } catch (e: Exception) {
             Log.e(TAG, "refreshFromCloud: albums failed: ${e.message}")
