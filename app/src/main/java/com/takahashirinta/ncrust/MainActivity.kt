@@ -415,7 +415,8 @@ fun MainScreen(
 
     val totalDragDistancePx = contentHeightPx * 0.85f
 
-    val navBarHideOffset = if (isWideLayout) 0f else with(density) { 132.dp.toPx() }
+    // 真实可视底栏 = 56dp 内容 + 系统导航栏；固定 132dp 会让小导航栏设备提前离场。
+    val navBarHideOffset = if (isWideLayout) 0f else navBarHeightPx + sysNavPx
     // ------------------------------------
 
     // 自 ViewModel 恢复 currentSong 之状态。
