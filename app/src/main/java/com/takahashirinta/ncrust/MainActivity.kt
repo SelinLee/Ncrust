@@ -1732,14 +1732,18 @@ fun MainScreen(
             val menuStrings = LocalStrings.current
             val playlistManagement by PlaylistManager.enabled.collectAsState()
             val playlistLibrary by PlaylistManager.library.collectAsState()
+            // 本次打开期间固定已读到的库快照；未知先显示同尺寸禁用占位，
+            // 不能在入场动画或按下→抬起之间把「收藏」偷换成相反动作。
+            val displayedLibrary = remember(target.id) { mutableStateOf(playlistLibrary) }
             // 收藏状态来自「我的歌单」列表；库页没读过时补读一次，读到前不给「取消收藏」。
-            LaunchedEffect(target.id, playlistManagement) {
+            LaunchedEffect(target.id, playlistManagement, playlistLibrary) {
+                if (displayedLibrary.value == null) displayedLibrary.value = playlistLibrary
                 if (playlistManagement && playlistLibrary == null) PlaylistManager.refreshLibrary()
             }
-            val owned = playlistLibrary?.let { library ->
+            val owned = displayedLibrary.value?.let { library ->
                 library.collection.items.firstOrNull { it.id == target.id }?.isOwnedBy(library.ownerId)
             } == true
-            val subscribed = PlaylistManager.subscriptionOf(playlistLibrary, target.id) == true
+            val subscribed = PlaylistManager.subscriptionOf(displayedLibrary.value, target.id) == true
             Box(Modifier.fillMaxSize().zIndex(2f)) {
                 PlaylistMenuSheet(
                     target = target,
@@ -1754,10 +1758,16 @@ fun MainScreen(
                             loadPlaylistAndPlay(target.id, BatchQueueAction.APPEND)
                         },
                     ) + (if (playlistManagement && !owned) listOf(
-                        if (subscribed) SongMenuAction(Icons.Default.LibraryAddCheck, menuStrings.playlists.unsubscribe) {
-                            PlaylistManager.perform(PlaylistPanelRequest(PlaylistPanelMode.UNSUBSCRIBE, playlistId = target.id))
-                        } else SongMenuAction(Icons.Default.LibraryAdd, menuStrings.playlists.subscribe) {
-                            PlaylistManager.perform(PlaylistPanelRequest(PlaylistPanelMode.SUBSCRIBE, playlistId = target.id))
+                        when {
+                            displayedLibrary.value == null -> SongMenuAction(
+                                Icons.Default.LibraryAdd, menuStrings.loading, onClick = {}, enabled = false,
+                            )
+                            subscribed -> SongMenuAction(Icons.Default.LibraryAddCheck, menuStrings.playlists.unsubscribe) {
+                                PlaylistManager.perform(PlaylistPanelRequest(PlaylistPanelMode.UNSUBSCRIBE, playlistId = target.id))
+                            }
+                            else -> SongMenuAction(Icons.Default.LibraryAdd, menuStrings.playlists.subscribe) {
+                                PlaylistManager.perform(PlaylistPanelRequest(PlaylistPanelMode.SUBSCRIBE, playlistId = target.id))
+                            }
                         }
                     ) else emptyList()) + menuPlaylistActions,
                     onDismiss = { menuPlaylist = null }

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +32,8 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroText
 data class SongMenuAction(
     val icon: ImageVector,
     val label: String,
-    val onClick: () -> Unit
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
 )
 
 /** 播放列表操作表的抬头信息；首页卡片、搜索结果与库页行各自只带得出这些字段。 */
@@ -97,7 +99,9 @@ private fun ActionMenuSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(112.dp),
+                    // 标题最多两行；大字体下必须撑高，而不是盖到下方动作行。
+                    .testTag("action_menu_header")
+                    .heightIn(min = 112.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // 直角封面，贴屏左边缘，112dp = 2x 迷你播放栏封面高
@@ -157,7 +161,7 @@ private fun ActionMenuSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button) {
+                    .clickable(enabled = action.enabled, role = Role.Button) {
                         action.onClick()
                         onDismiss()
                     }
@@ -174,7 +178,9 @@ private fun ActionMenuSheet(
                 MetroText(
                     action.label,
                     color = LocalMetroColors.current.onBackground,
-                    style = LocalMetroTypography.current.body
+                    style = LocalMetroTypography.current.body,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
