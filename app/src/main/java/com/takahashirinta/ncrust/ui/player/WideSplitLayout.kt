@@ -1,10 +1,9 @@
 package com.takahashirinta.ncrust.ui.player
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
@@ -26,7 +25,7 @@ internal object WidePlayerGeometry {
  */
 @Composable
 internal fun WideSplitLayout(
-    progress: Animatable<Float, AnimationVector1D>,
+    progress: State<Float>,
     content: @Composable (leftPane: Modifier, rightPane: Modifier) -> Unit
 ) {
     Layout(

@@ -406,11 +406,7 @@ fun PlayerCard(
                         // 正常抬手先 drain，再强制落到最后一根手指的位置；不能用
                         // 可能落后一帧的 progress.value 决定展开/收起阈值。
                         progress.snapTo(requestedProgress)
-                        val target = if (startProgress < 0.5f) {
-                            if (requestedProgress >= 0.2f) 1f else 0f
-                        } else {
-                            if (requestedProgress >= 0.75f) 1f else 0f
-                        }
+                        val target = PlayerReleaseTarget.forGesture(startProgress, requestedProgress)
                         progress.animateTo(
                             target,
                             if (target == 1f)
@@ -635,7 +631,7 @@ fun PlayerCard(
                 if (isWidePlayer) {
                     // 宽屏两栏仍按原 44:56 终点比例，但栏宽只在局部 layout phase 更新。
                     // 左栏 = 封面区(撑满剩余高度) + 歌名 + 控件；右栏 = 歌词·队列占满整轴。
-                    WideSplitLayout(progress = wideSplit) { leftPane, rightPane ->
+                    WideSplitLayout(progress = wideSplit.asState()) { leftPane, rightPane ->
                         Column(
                             modifier = leftPane.fillMaxHeight()
                         ) {
