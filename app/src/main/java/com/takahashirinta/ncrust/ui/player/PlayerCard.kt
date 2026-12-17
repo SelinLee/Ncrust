@@ -128,13 +128,15 @@ fun PlayerCard(
     // subscribing at this scope would force the whole PlayerCard subtree to recompose on song
     // change / buffer flap, dragging in AsyncImage + Column layout for no reason.
 
-    // 宽屏分栏进度：0 = 单栏（封面居中、控件铺满居中），1 = 两栏（左封面+控件 / 右歌词·队列）。
-    // 由是否显示歌词/队列驱动；窄屏不读取该值（不触发额外重组）。
-    val wideSplit by animateFloatAsState(
-        targetValue = if (showLyrics || showQueue) 1f else 0f,
-        animationSpec = tween(280, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
-        label = "widePlayerSplit"
-    )
+    // 动画值只在 WideSplitLayout 的 layout phase 读取，避免每帧重组整卡。
+    // 两栏比例、起始点与 280ms UWP 减速延续原实现，只移除逐帧 composition。
+    val wideSplit = remember { Animatable(0f) }
+    LaunchedEffect(showLyrics, showQueue) {
+        wideSplit.animateTo(
+            if (showLyrics || showQueue) 1f else 0f,
+            tween(280, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+        )
+    }
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val screenWidthPx = with(density) { screenWidthDp.toPx() }
@@ -143,8 +145,6 @@ fun PlayerCard(
     val isWidePlayer = LocalConfiguration.current.screenWidthDp >= 600
     val heightClass = LocalHeightClass.current
     val tinyPlayer = !isWidePlayer && heightClass == HeightClass.Tiny
-    // 宽屏左栏占整宽的比例：随 wideSplit 在 100%(单栏) 与 44%(两栏) 间过渡。窄屏恒为 1。
-    val wideLeftFraction = if (isWidePlayer) 1f - 0.56f * wideSplit else 1f
     // 迷你条与顶栏按钮的触觉反馈
     val haptic = LocalHapticFeedback.current
 
@@ -403,30 +403,13 @@ fun PlayerCard(
                     var requestedProgress = progress.value
                     val moveConsumer = coroutineScope.launch {
                         for (target in moves) progress.snapTo(target)
-                    }
-                    // 手动拖动循环：同样忽略消费标志读位移, 边拖边 consume
-                    // （压制 miniBar clickable 的按压, 让它不会在抬手时误触发展开）。
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == pointer } ?: break
-                        if (!change.pressed) break
-                        change.consume()
-                        val dragAmount = change.position.y - change.previousPosition.y
-                        if (dragAmount != 0f) {
-                            requestedProgress = (
-                                requestedProgress - dragAmount / totalDragDistancePx
-                            ).coerceIn(0f, 1f)
-                            moves.trySend(requestedProgress)
-                        }
-                    }
-                    moveConsumer.cancel()
-                    coroutineScope.launch {
-                        // 上拉进入全屏的阈值刻意放宽：以展开态为基准，往上 20% 就落定，
-                        // 不再要求拖过一半——否则手一松就弹回迷你栏。收起方向仍要拖掉 25%。
+                        // 正常抬手先 drain，再强制落到最后一根手指的位置；不能用
+                        // 可能落后一帧的 progress.value 决定展开/收起阈值。
+                        progress.snapTo(requestedProgress)
                         val target = if (startProgress < 0.5f) {
-                            if (progress.value >= 0.2f) 1f else 0f
+                            if (requestedProgress >= 0.2f) 1f else 0f
                         } else {
-                            if (progress.value >= 0.75f) 1f else 0f
+                            if (requestedProgress >= 0.75f) 1f else 0f
                         }
                         progress.animateTo(
                             target,
@@ -435,6 +418,30 @@ fun PlayerCard(
                             else
                                 tween(durationMillis = 260, easing = FastOutSlowInEasing)
                         )
+                    }
+                    // 手动拖动循环：同样忽略消费标志读位移, 边拖边 consume
+                    // （压制 miniBar clickable 的按压, 让它不会在抬手时误触发展开）。
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointer } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            val dragAmount = change.position.y - change.previousPosition.y
+                            if (dragAmount != 0f) {
+                                requestedProgress = (
+                                    requestedProgress - dragAmount / totalDragDistancePx
+                                ).coerceIn(0f, 1f)
+                                moves.trySend(requestedProgress)
+                            }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        // hasSong 变化等异常取消不能开始旧歌的收尾，也不能遗留等待 channel 的 job。
+                        moveConsumer.cancel()
+                        throw cancelled
+                    } finally {
+                        // 正常路径关闭发送端：消费者 drain 后自行完成上面的落定动画。
+                        moves.close()
                     }
                 }
             }
@@ -626,13 +633,11 @@ fun PlayerCard(
                 }
 
                 if (isWidePlayer) {
-                    // 宽屏：Row 两栏，区域化布局（weight 分区，无绝对定位 / 魔法数字）。
-                    // 左栏 = 封面区(weight 撑满剩余) + 歌名 + 控件；右栏 = 歌词·队列占满整轴。
-                    Row(modifier = Modifier.fillMaxSize()) {
+                    // 宽屏两栏仍按原 44:56 终点比例，但栏宽只在局部 layout phase 更新。
+                    // 左栏 = 封面区(撑满剩余高度) + 歌名 + 控件；右栏 = 歌词·队列占满整轴。
+                    WideSplitLayout(progress = wideSplit) { leftPane, rightPane ->
                         Column(
-                            modifier = Modifier
-                                .weight(wideLeftFraction)
-                                .fillMaxHeight()
+                            modifier = leftPane.fillMaxHeight()
                         ) {
                             // 封面区：只作为"唯一封面 overlay"在宽屏的落点参考——实测其中心与
                             // 尺寸，交给 overlay 封面定位。这里不再放第二个封面，保证全屏 ↔
@@ -687,12 +692,10 @@ fun PlayerCard(
                             }
                             Spacer(Modifier.height(8.dp))
                         }
-                        // 右栏常挂载（weight 给极小下限，wideSplit=0 时宽度趋 0 但不卸载）：
+                        // 右栏常挂载（wideSplit=0 时宽为 0 但不卸载）：
                         // 避免开关歌词时面板反复 mount/unmount 导致歌词状态丢失/不再重绘。
                         Box(
-                            modifier = Modifier
-                                .weight((1f - wideLeftFraction).coerceAtLeast(0.0001f))
-                                .fillMaxHeight()
+                            modifier = rightPane.fillMaxHeight()
                         ) {
                             playerPanels(
                                 Modifier
