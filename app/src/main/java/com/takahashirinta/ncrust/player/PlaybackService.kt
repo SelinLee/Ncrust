@@ -909,11 +909,13 @@ class PlaybackService : MediaLibraryService() {
                     ImageRequest.Builder(this@PlaybackService)
                         .data(CoverUrls.large(url))
                         .size(1024, 1024)
+                        // 明确取可读的 ARGB 位图，MediaSession / Palette 可直接复用；
+                        // 不再为每首歌无条件复制一整张 4MiB 像素缓冲。
+                        .bitmapConfig(Bitmap.Config.ARGB_8888)
                         .build()
                 )
                 if (result is SuccessResult) {
-                    val bitmap =
-                        (result.drawable as BitmapDrawable).bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    val bitmap = (result.drawable as BitmapDrawable).bitmap
                     withContext(Dispatchers.Main) {
                         preloadedArtworkBitmaps[songId] = bitmap
                         // 只保留最近几首，避免长时间播放累积位图。
@@ -942,13 +944,14 @@ class PlaybackService : MediaLibraryService() {
                     // 锁屏/任务栏的媒体卡片是大尺寸位图(通常 1000px+), 512px 源会被
                     // 放大糊掉; 走图床 1080 缩略 + 1024 目标一起
                     .size(1024, 1024)
+                    .allowHardware(false)
+                    .bitmapConfig(Bitmap.Config.ARGB_8888)
                     .build()
                 val result = imageLoader.execute(request)
                 // 加载期间又切了歌: 丢弃过期结果, 防止慢网下上一首封面覆盖新歌
                 if (gen != artworkGeneration) return@launch
                 if (result is SuccessResult) {
-                    val srcBitmap = (result.drawable as BitmapDrawable).bitmap
-                    val bitmap = srcBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    val bitmap = (result.drawable as BitmapDrawable).bitmap
                     currentArtworkBitmap = bitmap
                     // 立即重发 metadata(不等 500ms 心跳): 新封面尽快上任务栏
                     scope.launch(Dispatchers.Main) {
