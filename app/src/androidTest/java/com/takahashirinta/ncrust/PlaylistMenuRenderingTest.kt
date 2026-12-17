@@ -128,7 +128,7 @@ class PlaylistMenuRenderingTest {
                             titles.filter { measurer.measure(it, style.copy(fontWeight = FontWeight.Medium),
                                 constraints = Constraints(maxWidth = tabWidth)).lineCount > 1 }
                                 .forEach { if (it !in wrapped) wrapped += it }
-                            MetroTabRow(titles.map { MetroTabItem(it) }, selectedTabIndex = 3, onTabSelected = {}, textStyle = style)
+                            MetroTabRow(titles.map { MetroTabItem(it) }, selectedIndex = 3, onSelect = {}, textStyle = style)
                         }
                         CompositionLocalProvider(LocalStrings provides zhCN) {
                             PlaylistSearchRow(target, onClick = {}, onLongClick = {})

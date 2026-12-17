@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -501,19 +502,16 @@ fun PlayerCard(
 
                 // 歌词 / 队列双面板（窄屏整宽 / 宽屏右栏共用）。
                 val playerPanels: @Composable (Modifier) -> Unit = { panelModifier ->
-                    Box(modifier = panelModifier) {
-                        // 歌词面板：translationX 从 0 滑至 -screenWidthPx，确保非歌词模式下完全移出屏幕，
-                        // 彻底消除与列表面板的命中测试重叠（combinedClickable 忽略 isConsumed 标志）
-                        // alpha 用阶梯而非交叉淡化: 切换时源面板瞬时隐藏、目标面板单层全宽滑入,
-                        // 每帧只合成一个面板——原先 260ms 内两个全屏面板同时 alpha 混合是
-                        // 低端机上左右切换动作的主要 GPU 成本。
+                    Box(modifier = panelModifier.clipToBounds()) {
+                        // 两个面板各自只绘制真正落在裁切区内的那一段，不做全屏 alpha 混合。
+                        // translationX 始终按本面板宽度计算，宽屏右栏不会错误地使用整屏宽。
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     val q = queueSlideProgress.value
-                                    alpha = lyricAnimProgress.value * if (q < 0.01f) 1f else 0f
-                                    translationX = -q * screenWidthPx
+                                    alpha = lyricAnimProgress.value
+                                    translationX = PlayerPanelSlide.outgoingOffset(q, size.width)
                                 }
                         ) {
                             // 切歌时旧歌词渐隐、新歌词渐显（Sokuou UWP 缓动）。
@@ -541,8 +539,8 @@ fun PlayerCard(
                             }
                         }
 
-                        // 列表面板：translationX 从 +screenWidthPx 滑至 0，稳定态时完全在屏幕外
-                        // alpha 阶梯同上: q < 0.01 时完全透明, 切换只合成单个面板
+                        // 与歌词边缘始终相接：不能在 q > 0 时隐藏歌词却只让队列从屏外入场，
+                        // 否则滑动中点只剩背景，这也是只在动画中可见的问题。
                         // 面板标题行高度: 队列自动定位要按"整个队列区域"(含标题行)居中
                         var queueHeaderHeightPx by remember { mutableFloatStateOf(0f) }
                         Column(
@@ -550,8 +548,8 @@ fun PlayerCard(
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     val q = queueSlideProgress.value
-                                    alpha = lyricAnimProgress.value * if (q > 0.01f) 1f else 0f
-                                    translationX = (1f - q) * screenWidthPx
+                                    alpha = lyricAnimProgress.value
+                                    translationX = PlayerPanelSlide.incomingOffset(q, size.width)
                                 }
                         ) {
                             Row(
