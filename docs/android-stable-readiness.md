@@ -40,6 +40,7 @@
 
 - `app/build/outputs/apk/release/app-release.apk`。
 - R8 生成产物由 `apksigner verify --print-certs` 验证；签名主体是 **CN=Ncrust Local Dev, O=Ncrust, C=CN**，不是新发布的生产资产。
+- **不要直接覆盖已安装线上 1.5.0**：已对比公开资产，其签名主体为 CN=Takahashi Rinta，与本开发包不同。开发包应只用于干净测试设备；后续如连接用户手机，须保留原应用及账户数据，采用隔离 applicationId 的方式验证，不能为了测试而卸载线上应用、清除登录态或已有歌单。
 - APK SHA-256：`7FF7F77F01FC062B7826B50F699D9187D3A475FE1748C419CD5AC7F62187AB4F`。
 - 包内容为签名时已提交的源码；已核验 DEX 中包含 `mini_player`、`action_menu_scroll`、`sessionEpoch`，不是较早构建留下的旧包。
 - 本包未推送到 GitHub Releases，也未改变公开 1.5.0 资产。真实发布仍需人工 smoke test、版本/班次决策和正式签名流程。
