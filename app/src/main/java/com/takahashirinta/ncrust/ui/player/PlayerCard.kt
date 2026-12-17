@@ -66,6 +66,7 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import io.github.takahashirinta.kanesumi.core.theme.MetroText
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -396,6 +397,13 @@ fun PlayerCard(
                         }
                     }
                     if (!dragging) return@awaitEachGesture
+                    // 每个手势只有一个消费者；trySend 不会挂起，因此适用于
+                    // AwaitPointerEventScope。CONFLATED 只保留最新位置，动画仍按原目标落定。
+                    val moves = Channel<Float>(capacity = Channel.CONFLATED)
+                    var requestedProgress = progress.value
+                    val moveConsumer = coroutineScope.launch {
+                        for (target in moves) progress.snapTo(target)
+                    }
                     // 手动拖动循环：同样忽略消费标志读位移, 边拖边 consume
                     // （压制 miniBar clickable 的按压, 让它不会在抬手时误触发展开）。
                     while (true) {
@@ -405,13 +413,13 @@ fun PlayerCard(
                         change.consume()
                         val dragAmount = change.position.y - change.previousPosition.y
                         if (dragAmount != 0f) {
-                            coroutineScope.launch {
-                                progress.snapTo(
-                                    (progress.value - dragAmount / totalDragDistancePx).coerceIn(0f, 1f)
-                                )
-                            }
+                            requestedProgress = (
+                                requestedProgress - dragAmount / totalDragDistancePx
+                            ).coerceIn(0f, 1f)
+                            moves.trySend(requestedProgress)
                         }
                     }
+                    moveConsumer.cancel()
                     coroutineScope.launch {
                         // 上拉进入全屏的阈值刻意放宽：以展开态为基准，往上 20% 就落定，
                         // 不再要求拖过一半——否则手一松就弹回迷你栏。收起方向仍要拖掉 25%。
