@@ -29,11 +29,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.takahashirinta.ncrust"
+        applicationId = "com.takahashirinta.ncrust.shanling"
         minSdk = 24
         targetSdk = 36
         versionCode = 12
-        versionName = "1.5.0"
+        versionName = "1.5.0-shanling.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -100,9 +100,12 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     // Media3
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-session:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
+    // Jellyfin's 1.6.1+2 artifact declares Media3 1.7.1 in its published POM.
+    val media3Version = "1.7.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2")
 
     // Retrofit + OkHttp
     implementation("com.squareup.retrofit2:retrofit:2.11.0")

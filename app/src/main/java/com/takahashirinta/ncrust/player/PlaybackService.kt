@@ -155,7 +155,7 @@ class PlaybackService : MediaLibraryService() {
         instance = this
         Log.d("PlaybackService", "onCreate")
 
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, ShanlingRenderersFactory(this))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -326,6 +326,15 @@ class PlaybackService : MediaLibraryService() {
         // 音频输出层故障（听感"哒哒哒"爆鸣，严重时 AudioTrack 死掉、进度照跑但没声）
         // 不会走 onPlayerError, 这里单独接住并交给 ViewModel 的降档重试处理。
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                Log.i("NcrustAudio", "Decoder: " + decoderName)
+            }
+
             override fun onAudioSinkError(
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
