@@ -1,3 +1,44 @@
+# Ncrust · Shanling
+
+为 **山灵 M6 Pro (21)** 适配的 Android 分支 `shanling/m6-pro-21`，基于 [Ncrust 1.5.0](https://github.com/GuitaristRin/Ncrust/tree/a8560008f777f177cbd8a0dd5595b60aaf5c04c8)。解决部分山灵固件缺少系统 FLAC 解码器时，切换到无损音质没有声音的问题。
+
+| 项目 | 山灵版 |
+| --- | --- |
+| 应用标识 | `com.takahashirinta.ncrust.shanling` |
+| 构建版本 | `1.5.0-shanling.1`，实测 ARM64、Android 7.1.1 |
+| 真机验证 | FLAC 播放有声，96 kHz 输出到 ES9068 驱动。系统开启双 DAC、使用 4.4 mm 平衡口时左右声道正常。 |
+
+### 安装与使用
+
+安装从本分支构建的签名 APK，启动 **Ncrust · Shanling**。它能与原版共存，登录状态各自独立。下方上游项目的下载链接提供原版。覆盖升级请保持签名密钥一致。
+
+选择有无损或 Hi-Res 音源的曲目，先调低音量，再切换音质。可用音质仍取决于账号和曲目。单双 DAC 由播放器系统控制，无需 root。
+
+### 音频路径与限制
+
+- [播放器](app/src/main/java/com/takahashirinta/ncrust/player/PlaybackService.kt) 使用 Media3 1.7.1 和 [Jellyfin FFmpeg 扩展](https://github.com/jellyfin/jellyfin-androidx-media)（`org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2`）。系统解码优先，缺少 FLAC 解码器时启用软解。分发 APK 前请核对第三方依赖的许可要求，包括该扩展标注的 GPL-3.0。
+- [山灵输出适配](app/src/main/java/com/takahashirinta/ncrust/player/ShanlingRenderersFactory.kt) 在目标机型上启用浮点 PCM。符合条件的有线立体声输出会尝试山灵专用的 PCM32 格式 `201`。若初始化失败，回退到标准 AudioTrack。
+- 实测确认了无损有声与 96 kHz 输出，标准浮点路径可用。不能仅凭采样率判断是否启用了 `201` 或逐位一致。此适配未增加原生 DSD 播放，其他机型、蓝牙与 USB 输出未在本次验证范围内。
+
+### 本地构建与复查
+
+准备 JDK 21、Android SDK 36 和相邻的 Kanesumi 源码目录。下面从当前分支的仓库根目录开始，依赖版本固定到本次测试使用的提交。
+
+```sh
+git clone https://github.com/GuitaristRin/Kanesumi-sec-a.git ../Kanesumi-sec-a
+git -C ../Kanesumi-sec-a checkout 164a1db
+./gradlew :app:testDebugUnitTest --tests '*Pcm32BufferTest'
+./gradlew :app:assembleDebug
+```
+
+已有该依赖时，核对版本即可。Windows 可用 `gradlew.bat`。调试包位于 `app/build/outputs/apk/debug/`。发布构建使用 `:app:assembleRelease` 并按 [构建脚本](app/build.gradle.kts) 配置自己的签名，切勿提交密钥。
+
+播放时用 `adb logcat -s NcrustAudio:I` 查看解码器名称和 PCM32 初始化结果。再用 `adb shell dumpsys media.audio_flinger` 对照应用的活动音轨、输出设备和采样率。以正在播放的音轨为准，待机输出线程可能保留上次使用的采样率。
+
+---
+
+## 上游项目说明
+
 <div align="center">
 
 # Ncrust
